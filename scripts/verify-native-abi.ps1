@@ -263,9 +263,11 @@ Write-Output "FINGERPRINT private=$privateFingerprint aidl=$aidlFingerprint ui=$
 $systemFingerprintKey = "$privateFingerprint|$aidlFingerprint|$uiFingerprint"
 $legacySystemFingerprintKey = '5b7a19c56d7704c7f5c729612d74d0de|d884584d8d3d6fb8cd7b61ccbcf2dab1|06ad928995604d98e150a44005597071'
 $currentSystemFingerprintKey = '5b7a19c56d7704c7f5c729612d74d0de|daf46dda4c2b40d4ceb378cc00132dc9|0447f0269df2c72f98e52e43a1f1887a'
+$system408FingerprintKey = '1596eb368380005cdf0c6df9f5699a45|c984eb488e22d70dc8f9b74623951a78|0447f0269df2c72f98e52e43a1f1887a'
 $systemProfile = switch ($systemFingerprintKey) {
     $legacySystemFingerprintKey { 'legacy' }
     $currentSystemFingerprintKey { 'current8565' }
+    $system408FingerprintKey { 'system408' }
     default { throw "系统 Rust ABI 指纹配对不匹配：$systemFingerprintKey" }
 }
 if ($publicFingerprint -ne 'e3cc5ece19a86f1968095ade224bb05b') {
@@ -280,17 +282,23 @@ $launcherProfile = switch ($launcherFingerprintKey) {
     '903dbb518fbc909bd492dab28e9324a7' { 'current8584' }
     'cbeed432e2b66754857131b8c64b7be4' { 'current8593' }
     '19ea17777ae33aea537555cbb005ab82' { 'current9239' }
+    'c78c1baf8f3f8553a7f731a99d8d7e53' { 'current803311' }
     default { throw "桌面 ELF 指纹未验证：$launcherFingerprintKey (Build ID=$dartId)" }
 }
-if ($launcherProfile -ne 'current8584' -and
-        (($systemProfile -eq 'current8565') -ne ($launcherProfile -in @('current8565', 'current8593', 'current9239')))) {
+$compatibleLaunchers = switch ($systemProfile) {
+    'legacy' { @('legacy7653', 'legacy7722', 'legacy7748', 'current8584') }
+    'current8565' { @('current8565', 'current8584', 'current8593', 'current9239') }
+    'system408' { @('current803311') }
+}
+if ($launcherProfile -notin $compatibleLaunchers) {
     throw "系统与桌面 ABI profile 不匹配：system=$systemProfile launcher=$launcherProfile"
 }
 
 # A Build ID-only refresh must keep the same structural fingerprint.
 $refreshedPrivate = Join-Path $root 'tmp/current-system-20261018/libhyper_os_accessibility_private.dylib.so'
 $refreshedAidl = Join-Path $root 'tmp/current-system-20261018/libhyper_os_aidl.dylib.so'
-if ((Test-Path -LiteralPath $refreshedPrivate) -and ((Fingerprint $refreshedPrivate) -ne $privateFingerprint)) {
+if ($systemProfile -ne 'system408' -and (Test-Path -LiteralPath $refreshedPrivate) -and
+        ((Fingerprint $refreshedPrivate) -ne $privateFingerprint)) {
     throw 'Build ID-only private refresh changed the structural fingerprint'
 }
 if ((Test-Path -LiteralPath $refreshedAidl) -and ((Fingerprint $refreshedAidl) -ne $aidlFingerprint) -and $systemProfile -eq 'current8565') {
@@ -316,6 +324,7 @@ $workspaceReloadOffset = switch ($launcherProfile) {
     'current8584' { [UInt64] 0x7ae2a8 }
     'current8593' { [UInt64] 0x7b02a0 }
     'current9239' { [UInt64] 0x7d4c68 }
+    'current803311' { [UInt64] 0x7f7de4 }
     default { throw "没有 workspace reload profile：$launcherProfile" }
 }
 Verify-WorkspaceReloadPrologue $launcherPath $objdump $workspaceReloadOffset
@@ -402,6 +411,9 @@ foreach ($fingerprint in @(
     '903dbb518fbc909b', 'd492dab28e9324a7'
     'cbeed432e2b66754', '857131b8c64b7be4'
     '19ea17777ae33aea', '537555cbb005ab82'
+    '1596eb368380005c', 'df0c6df9f5699a45'
+    'c984eb488e22d70d', 'c8f9b74623951a78'
+    'c78c1baf8f3f8553', 'a7f731a99d8d7e53'
 )) {
     if ($nativeSource -notmatch [regex]::Escape($fingerprint)) {
         throw "native_init.cpp 缺少已验证 ELF 指纹：$fingerprint"
@@ -417,7 +429,7 @@ foreach ($op in @(
         throw "缺少 HyperOS4 FRB 内部模型操作：$op"
     }
 }
-foreach ($offset in @('0x7a1660', '0x7a2008', '0x7a35a4', '0x7aa050', '0x7ae2a8', '0x7b02a0', '0x7d4c68')) {
+foreach ($offset in @('0x7a1660', '0x7a2008', '0x7a35a4', '0x7aa050', '0x7ae2a8', '0x7b02a0', '0x7d4c68', '0x7f7de4')) {
     if ($nativeSource -notmatch [regex]::Escape($offset)) {
         throw "native_init.cpp 缺少 workspace reload profile 偏移：$offset"
     }

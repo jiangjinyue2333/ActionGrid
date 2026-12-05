@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify offline 7748/8565/8584/8593/9239 launcher contracts and optional 7748 semantics ABI.
+"""Verify offline 7748/8565/8584/8593/9239/803311 launcher contracts and optional 7748 semantics ABI.
 
 Uses only Python's standard library and a caller-selected llvm-nm executable.
 This never loads the shared library, talks to a device, or infers a new runtime profile.
@@ -267,6 +267,15 @@ REDIRECT_PROLOGUE = (0xd10343ff, 0xa9077bfd, 0xa9086ffc, 0xa90967fa,
                      0xa90a5ff8, 0xa90b57f6, 0xa90c4ff4, 0x9101c3fd)
 BACK_MOTION_PROLOGUE = (0x6db82beb, 0x6d0123e9, 0xa9027bfd, 0xa9036ffc,
                         0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4)
+MOTION_PROLOGUE_803311 = (0xd10283ff, 0xa9077bfd, 0xf90043f5, 0xa9094ff4, 0x9101c3fd)
+FOCUS_PROLOGUE_803311 = (0xd10303ff, 0xa9067bfd, 0xa9076ffc, 0xa90867fa,
+                         0xa9095ff8, 0xa90a57f6, 0xa90b4ff4, 0x910183fd)
+KEY_PROLOGUE_803311 = (0xd10503ff, 0xa90e7bfd, 0xa90f6ffc, 0xa91067fa,
+                       0xa9115ff8, 0xa91257f6, 0xa9134ff4, 0x910383fd)
+BACK_PROLOGUE_803311 = (0xd10403ff, 0xa90a7bfd, 0xa90b6ffc, 0xa90c67fa,
+                        0xa90d5ff8, 0xa90e57f6, 0xa90f4ff4, 0x910283fd)
+BACK_MOTION_PROLOGUE_803311 = (0xfc160fee, 0x6d0133ed, 0x6d022beb, 0x6d0323e9,
+                               0xa9047bfd, 0xa9056ffc, 0xa90667fa, 0xa9075ff8)
 BASELINES = {
     "7748": {"export": 0x9b750c, "dispatcher": 0x7ee954, "move": 831, "batch": 855,
              "reload": 0x7a35a4, "move_target": 0x87bb20, "batch_target": 0x89bca8,
@@ -325,38 +334,75 @@ BASELINES = {
              "key_caller_v2": 0x787c48, "back": 0x74bb8c, "back_call": 0x72a388,
              "redirect": 0x6d5548, "back_motion": 0x728c5c, "back_motion_size": 0x2124,
              "invoke_gate_load": 0x5ac},
+    "803311": {"export": 0xa24d7c, "dispatcher": 0x844a30, "move": 851, "batch": 875,
+               "reload": 0x7f7de4, "move_target": 0x8d6624, "batch_target": 0x8f7cc8,
+               "insert": 847, "insert_target": 0x8d0d8c, "delete": 838, "delete_target": 0x8d0390,
+               "freeform": 1054, "freeform_target": 0x8d4824, "split": 809, "split_target": 0x8f3f44,
+               "grid_x": 0x705a54, "grid_y": 0x705b00,
+               "grid_x_load": 0xb946b120, "grid_y_load": 0xb946b520,
+               "motion": 0xdb7310, "motion_caller": 0x78ee80, "motion_caller_v2": 0x78f24c,
+               "motion_v2_call_offset": 0x24,
+               "motion_cancel_symbol": "<app_launcher::recents::gesture::gesture_input_monitor::GestureInputMonitor>::give_up_gesture_for_accessibility",
+               "motion_cancel_clone_offset": 0xe4,
+               "focus": 0x7a859c, "key": 0x9df838, "key_caller": 0x78e4c4,
+               "key_caller_v2": 0x78ee7c, "key_delegate_arg": True,
+               "back": 0x7636a4, "back_call": 0x7443e8,
+               "redirect": 0x6edadc, "back_motion": 0x742540, "back_motion_size": 0x2248,
+               "invoke_gate_load": 0x5b0},
 }
 
 
 def verify_lifecycle_contract(elf, symbols, baseline):
+    new_layout = baseline.get("key_delegate_arg", False)
+    focus_prologue = FOCUS_PROLOGUE_803311 if new_layout else FOCUS_PROLOGUE
+    key_prologue = KEY_PROLOGUE_803311 if new_layout else KEY_BACK_PROLOGUE
+    back_prologue = BACK_PROLOGUE_803311 if new_layout else KEY_BACK_PROLOGUE
+    back_motion_prologue = BACK_MOTION_PROLOGUE_803311 if new_layout else BACK_MOTION_PROLOGUE
     focus_names = [name for name in symbols
                    if name.startswith("<hyper_os_ui::window::dyn_window_api::UiWindow_trait::UiWindow_MV<")
                    and "PlatformWindow<app_launcher::launcher::components::ui::launcher_ui::MainUiWindow>" in name
                    and name.endswith(">::on_window_focus_changed")]
     require(len(focus_names) == 1, "No unique MainUiWindow focus entry")
     focus, size = symbol(symbols, focus_names[0])
-    require((focus, size) == (baseline["focus"], 0x7f4), "MainUiWindow focus entry differs from baseline")
-    require(elf.words(focus, 8) == FOCUS_PROLOGUE, "MainUiWindow focus prologue differs from baseline")
-    require(elf.words(focus + 0x24, 2) == (0x390013e1, 0x2a0103f3)
-            and elf.words(focus + 0x30, 1) == (0xaa0003f4,),
+    require((focus, size) == (baseline["focus"], 0x83c if new_layout else 0x7f4),
+            "MainUiWindow focus entry differs from baseline")
+    require(elf.words(focus, 8) == focus_prologue, "MainUiWindow focus prologue differs from baseline")
+    require(elf.words(focus + 0x24, 2) == ((0x390033e1, 0x2a0103f4) if new_layout else (0x390013e1, 0x2a0103f3))
+            and elf.words(focus + 0x30, 1) == ((0xaa0003f3,) if new_layout else (0xaa0003f4,)),
             "MainUiWindow focus must preserve bool w1 and window x0")
-    require(elf.words(focus + 0xb0, 2) == (0x91008280, 0x2a1303e1)
+    require(elf.words(focus + 0xb0, 2) == ((0x910042a0, 0x2a1403e1) if new_layout else (0x91008280, 0x2a1303e1))
             and branch_target(focus + 0xb8, elf.words(focus + 0xb8, 1)[0], True)
             == symbol(symbols, FOCUS_DELEGATE)[0]
-            and elf.words(focus + 0xbc, 1) == (0x36000893,),
+            and elf.words(focus + (0xd8 if new_layout else 0xbc), 1)
+            == ((0x36000894,) if new_layout else (0x36000893,)),
             "MainUiWindow no longer forwards focus w1 or branches on its boolean value")
-    require(elf.words(focus + 0x6d0, 8) == (
+    if new_layout:
+        require(elf.words(focus + 0x3c, 1) == (0xf9401e75,)
+                and elf.words(focus + 0xac, 1) == (0xf9401e75,),
+                "MainUiWindow focus must resolve the window delegate Arc at window +0x38")
+    focus_return = (0xa94b4ff4, 0xa94a57f6, 0xa9495ff8, 0xa94867fa,
+                    0xa9476ffc, 0xa9467bfd, 0x910303ff, 0xd65f03c0) if new_layout else (
         0xa94a4ff4, 0xf94033fb, 0xa94957f6, 0xa9485ff8,
-        0xa94767fa, 0xa9457bfd, 0x9102c3ff, 0xd65f03c0),
-        "MainUiWindow focus return path changed")
+        0xa94767fa, 0xa9457bfd, 0x9102c3ff, 0xd65f03c0)
+    require(elf.words(focus + (0x700 if new_layout else 0x6d0), 8) == focus_return,
+            "MainUiWindow focus return path changed")
 
     key, size = symbol(symbols, KEY_SCENE)
-    require((key, size) == (baseline["key"], 0x5f4), "LauncherUi key entry differs from baseline")
-    require(elf.words(key, 8) == KEY_BACK_PROLOGUE, "LauncherUi key prologue differs from baseline")
-    require(elf.words(key + 0x24, 2) == (0xaa0103f3, 0xaa0003f5),
-            "LauncherUi key must preserve event x1 and scene x0")
+    require((key, size) == (baseline["key"], 0x6a8 if new_layout else 0x5f4),
+            "LauncherUi key entry differs from baseline")
+    require(elf.words(key, 8) == key_prologue, "LauncherUi key prologue differs from baseline")
+    require(elf.words(key + 0x24, 2) == ((0xaa0203f4, 0xaa0103f5) if new_layout else (0xaa0103f3, 0xaa0003f5)),
+            "LauncherUi key must preserve event x2 / delegate x1 (803311) or event x1 / scene x0")
+    if new_layout:
+        require(elf.words(key + 0x30, 1) == (0xaa0003f6,),
+                "LauncherUi three-argument key entry must preserve scene x0")
+        require(elf.words(key + 0x114, 1) == (0xf94002b5,)
+                and elf.words(key + 0x124, 1) == (0xaa1503e1,)
+                and branch_target(key + 0x134, elf.words(key + 0x134, 1)[0], True)
+                == symbol(symbols, "<hyper_os_ui::scene::ui_delegate::UiDelegate>::finish")[0],
+                "LauncherUi key delegate x1 must remain a live UiDelegate reference")
     key_callers = {}
-    for suffix, size in (("", 0x2c), ("_v2", 0xc)):
+    for suffix, size in (("", 0x24 if new_layout else 0x2c), ("_v2", 4 if new_layout else 0xc)):
         names = [name for name in symbols
                  if name.startswith("<hyper_os_ui::scene::ffi::FfiUi_trait::FfiUi_MV<")
                  and "PlatformScene<app_launcher::launcher::components::ui::launcher_ui::LauncherUi>" in name
@@ -365,7 +411,15 @@ def verify_lifecycle_contract(elf, symbols, baseline):
         caller, caller_size = symbol(symbols, names[0])
         require((caller, caller_size) == (baseline["key_caller" + suffix], size),
                 "LauncherUi key caller differs from baseline")
-        if suffix:
+        if new_layout:
+            if suffix:
+                require(branch_target(caller, elf.words(caller, 1)[0]) == key,
+                        "LauncherUi key v2 must tail-call with scene x0, delegate x1 and event x2 unchanged")
+            else:
+                require(elf.words(caller, 4) == (0xa9be7bfd, 0xf9000bf3, 0x910003fd, 0xaa0203f3)
+                        and branch_target(caller + 0x10, elf.words(caller + 0x10, 1)[0], True) == key,
+                        "LauncherUi key caller must preserve scene x0, delegate x1 and event x2")
+        elif suffix:
             require(elf.words(caller, 2) == (0xaa0203e1, 0x91008000)
                     and branch_target(caller + 8, elf.words(caller + 8, 1)[0]) == key,
                     "LauncherUi key v2 must tail-call the shared entry with event x2 in x1")
@@ -376,56 +430,76 @@ def verify_lifecycle_contract(elf, symbols, baseline):
         key_callers["on_key_event" + suffix] = hex(caller)
     imports = elf.plt_imports()
     key_imports = {}
-    for name, offset, result in (("input_KeyEvent_getKeyCode", 0x184, (0x2a0003f5, 0xb90033e0)),
-                                 ("input_KeyEvent_getAction", 0x194, (0x2a0003fc, 0xb90037e0))):
+    getters = (("input_KeyEvent_getKeyCode", 0x234, (0x2a0003f5, 0xb90057e0)),
+               ("input_KeyEvent_getAction", 0x244, (0x2a0003fc, 0xb9005be0))) if new_layout else (
+              ("input_KeyEvent_getKeyCode", 0x184, (0x2a0003f5, 0xb90033e0)),
+              ("input_KeyEvent_getAction", 0x194, (0x2a0003fc, 0xb90037e0)))
+    for name, offset, result in getters:
         call = key + offset
         target = branch_target(call, elf.words(call, 1)[0], True)
-        require(elf.words(call - 4, 1) == (0xaa1303e0,)
+        require(elf.words(call - 4, 1) == ((0xaa1403e0,) if new_layout else (0xaa1303e0,))
                 and import_at_plt(elf, imports, target) == name
                 and elf.words(call + 4, 2) == result,
                 "Key getter must receive event x0 and return an i32 in w0: " + name)
         key_imports[name] = {"call": hex(call), "plt": hex(target), "abi": "i32 (event*)"}
-    require(elf.words(key + 0x258, 1) == (0x710012bf,), "LauncherUi no longer checks BACK key code 4")
-    require(elf.words(key + 0x174, 1) == (0x52800020,)
-            and branch_target(key + 0x178, elf.words(key + 0x178, 1)[0]) == key + 0x554,
+    require(elf.words(key + (0x308 if new_layout else 0x258), 1) == (0x710012bf,),
+            "LauncherUi no longer checks BACK key code 4")
+    handled = key + (0x224 if new_layout else 0x174)
+    key_return = key + (0x608 if new_layout else 0x554)
+    require(elf.words(handled, 1) == (0x52800020,)
+            and branch_target(handled + 4, elf.words(handled + 4, 1)[0]) == key_return,
             "LauncherUi handled-key path no longer returns true in w0")
-    require(elf.words(key + 0x548, 2) == (0x910042c0, 0xaa1303e1)
-            and branch_target(key + 0x550, elf.words(key + 0x550, 1)[0], True)
+    key_forward = key + (0x5f8 if new_layout else 0x548)
+    require(elf.words(key_forward, 2) == ((0x910042c0, 0xaa1403e1) if new_layout else (0x910042c0, 0xaa1303e1))
+            and branch_target(key_return - 4, elf.words(key_return - 4, 1)[0], True)
             == symbol(symbols, KEY_DELEGATE)[0]
-            and elf.words(key + 0x554, 8) == (
+            and elf.words(key_return, 8) == ((
+                0xa9534ff4, 0xa95257f6, 0xa9515ff8, 0xa95067fa,
+                0xa94f6ffc, 0xa94e7bfd, 0x910503ff, 0xd65f03c0) if new_layout else (
                 0xa9514ff4, 0xa95057f6, 0xa94f5ff8, 0xa94e67fa,
-                0xa94d6ffc, 0xa94c7bfd, 0x910483ff, 0xd65f03c0),
+                0xa94d6ffc, 0xa94c7bfd, 0x910483ff, 0xd65f03c0)),
             "LauncherUi no longer returns the SceneDelegate boolean unchanged")
+    if new_layout:
+        require(elf.words(key_forward + 8, 1) == (0x52800022,),
+                "LauncherUi key must forward the new delegate flag as true in w2")
 
     back, size = symbol(symbols, BACK_HELPER + "on_back_invoke")
-    require((back, size) == (baseline["back"], 0x5c4), "Back invocation entry differs from baseline")
-    require(elf.words(back, 8) == KEY_BACK_PROLOGUE
-            and elf.words(back + 0x20, 1) == (0xaa0003fa,),
+    require((back, size) == (baseline["back"], 0x4e8 if new_layout else 0x5c4),
+            "Back invocation entry differs from baseline")
+    require(elf.words(back, 8) == back_prologue
+            and elf.words(back + 0x20, 1) == ((0xaa0003f8,) if new_layout else (0xaa0003fa,)),
             "Back invocation prologue or helper x0 preservation changed")
     caller = symbol(symbols, BACK_GESTURE)
     require(caller == (baseline["back_motion"], baseline["back_motion_size"])
-            and elf.words(caller[0], 8) == BACK_MOTION_PROLOGUE
+            and elf.words(caller[0], 8) == back_motion_prologue
             and elf.words(caller[0] + baseline["invoke_gate_load"], 1) == (0xf9406288,)
             and elf.words(caller[0] + baseline["invoke_gate_load"] + 8, 1) == (0x39404108,),
             "Back recognizer or its Arc window +0xc0 / Cell +0x10 invoke gate changed")
     calls = [call for call, target in direct_calls(elf, caller) if target == back]
     require(calls == [baseline["back_call"]]
-            and elf.words(calls[0] - 4, 1) == (0xf9406660,),
-            "Committed back gesture must load helper x0 from its window and call on_back_invoke")
-    require(elf.words(back + 0xf4, 1) == (0xaa1a03e0,)
-            and branch_target(back + 0xf8, elf.words(back + 0xf8, 1)[0], True)
+            and elf.words(calls[0] - 4, 1) == ((0x91030260,) if new_layout else (0xf9406660,)),
+            "Committed back gesture must pass its window helper x0 to on_back_invoke")
+    callback_call = back + (0xfc if new_layout else 0xf8)
+    require(elf.words(callback_call - 4, 1) == (0xaa1a03e0,)
+            and branch_target(callback_call, elf.words(callback_call, 1)[0], True)
             == symbol(symbols, BACK_HELPER + "get_on_back_invoked_callback")[0],
             "Back invocation no longer resolves its callback from helper x0")
+    if new_layout:
+        require(elf.words(back + 0xf4, 1) == (0xf940071a,),
+                "Embedded back helper must resolve navigation from helper +8")
+        verify_back_window_803311(elf, symbols, caller[0])
     back_imports = {}
-    for name, offset in (("IOnBackInvokedCallback_on_back_invoked", 0x124),
-                         ("IOnBackInvokedCallback_drop", 0x41c)):
+    for name, offset in (("IOnBackInvokedCallback_on_back_invoked", 0x120 if new_layout else 0x124),
+                         ("IOnBackInvokedCallback_drop", 0x2ec if new_layout else 0x41c)):
         call = back + offset
         target = branch_target(call, elf.words(call, 1)[0], True)
         require(import_at_plt(elf, imports, target) == name, "Back callback dispatch/cleanup changed: " + name)
         back_imports[name] = {"call": hex(call), "plt": hex(target)}
-    require(elf.words(back + 0x538, 8) == (
+    require(elf.words(back + (0x420 if new_layout else 0x538), 8) == ((
+        0xa94f4ff4, 0xa94e57f6, 0xa94d5ff8, 0xa94c67fa,
+        0xa94b6ffc, 0xa94a7bfd, 0x910403ff, 0xd65f03c0) if new_layout else (
         0xa9514ff4, 0xa95057f6, 0xa94f5ff8, 0xa94e67fa,
-        0xa94d6ffc, 0xa94c7bfd, 0x910483ff, 0xd65f03c0),
+        0xa94d6ffc, 0xa94c7bfd, 0x910483ff, 0xd65f03c0)),
         "Back invocation return path changed")
     redirect, size = symbol(symbols, REDIRECT_SETTER)
     require((redirect, size) == (baseline["redirect"], 0x15c)
@@ -442,32 +516,75 @@ def verify_lifecycle_contract(elf, symbols, baseline):
                         "abi": "void (window*, event*)", "invoke_cell_offset": "0xb0",
                         "cell_value_offset": "0x10"},
         "focus": {"address": hex(focus), "symbol": focus_names[0], "abi": "void (window*, bool)",
-                  "focus_register": "w1", "prologue": [f"{word:08x}" for word in FOCUS_PROLOGUE]},
-        "key": {"address": hex(key), "symbol": KEY_SCENE, "abi": "bool (scene*, event*)",
-                "event_register": "x1", "prologue": [f"{word:08x}" for word in KEY_BACK_PROLOGUE],
+                  "focus_register": "w1", "prologue": [f"{word:08x}" for word in focus_prologue]},
+        "key": {"address": hex(key), "symbol": KEY_SCENE,
+                "abi": "bool (scene*, UiDelegate*, event*)" if new_layout else "bool (scene*, event*)",
+                "event_register": "x2" if new_layout else "x1",
+                "prologue": [f"{word:08x}" for word in key_prologue],
                 "callers": key_callers, "imports": key_imports},
         "back": {"address": hex(back), "symbol": BACK_HELPER + "on_back_invoke", "abi": "void (helper*)",
-                 "prologue": [f"{word:08x}" for word in KEY_BACK_PROLOGUE], "caller": hex(calls[0]),
+                 "prologue": [f"{word:08x}" for word in back_prologue], "caller": hex(calls[0]),
                  "imports": back_imports},
     }
 
 
+def verify_back_window_803311(elf, symbols, gesture):
+    window_type = "app_launcher::recents::back_panel::gesture_stub_view_window::GestureStubViewWindow"
+    manager = symbol(symbols, "<app_launcher::recents::back_panel::gesture_stub_view_manager::GestureStubViewWindowManager>::get_gesture_stub_view_window_by_pos")[0]
+    require(elf.words(gesture + 0x40, 2) == (0xaa0003f3, 0xaa0103f5)
+            and branch_target(gesture + 0x4cc, elf.words(gesture + 0x4cc, 1)[0], True) == manager
+            and elf.words(gesture + 0x4d8, 1) == (0xaa0003f4,),
+            "Back recognizer must preserve window/event and load its manager-owned Arc")
+    require(elf.words(manager + 0xe0, 5) == (0xf85f81b4, 0xc85f7e88, 0x91000509, 0xc80a7e89, 0x35ffffaa)
+            and elf.words(manager + 0x118, 1) == (0xaa1403e0,),
+            "Back window manager must return the cloned Arc allocation pointer")
+    drop = symbol(symbols, "<alloc::sync::Arc<" + window_type + ">>::drop_slow")[0]
+    require(elf.words(drop + 0x10, 1) == (0x91004000,)
+            and branch_target(drop + 0x14, elf.words(drop + 0x14, 1)[0], True)
+            == symbol(symbols, "core::ptr::drop_glue::<" + window_type + ">")[0],
+            "Back window data must start at Arc allocation +0x10, keeping the gate at data +0xb0")
+    names = [name for name in symbols
+             if name.startswith("<hyper_os_ui::window::dyn_window_api::UiWindow_trait::UiWindow_MV<")
+             and window_type in name and name.endswith(">::on_window_motion_event")]
+    require(len(names) == 1, "No unique back window motion adapter")
+    adapter, size = symbol(symbols, names[0])
+    require((adapter, size) == (0x7ac7f8, 0xff0)
+            and elf.words(adapter + 0x24, 3) == (0xaa0003f4, 0xaa0103e0, 0xaa0103f3)
+            and elf.words(adapter + 0xdac, 2) == (0xaa1403e0, 0xaa1303e1)
+            and branch_target(adapter + 0xdb4, elf.words(adapter + 0xdb4, 1)[0], True) == gesture,
+            "Back motion adapter must pass the original window data and event unchanged")
+
+
 def verify_motion_contract(elf, symbols, baseline):
+    new_layout = baseline.get("key_delegate_arg", False)
+    prologue = MOTION_PROLOGUE_803311 if new_layout else MOTION_PROLOGUE
     address, size = symbol(symbols, MOTION_SCENE)
-    require((address, size) == (baseline["motion"], 0x1fc), "Shared scene motion entry differs from baseline")
-    require(elf.words(address, 5) == MOTION_PROLOGUE, "Shared scene motion prologue differs from baseline")
+    require((address, size) == (baseline["motion"], 0x174 if new_layout else 0x1fc),
+            "Shared scene motion entry differs from baseline")
+    require(elf.words(address, 5) == prologue, "Shared scene motion prologue differs from baseline")
     require(elf.words(address + 0x18, 2) == (0xaa0103f3, 0xaa0003f4),
             "Shared scene motion must preserve event x1 and scene x0")
     imports = elf.plt_imports()
-    require(elf.words(address + 0x58, 1) == (0xaa1303e0,), "Motion action query no longer receives event x1")
-    action_plt = branch_target(address + 0x5c, elf.words(address + 0x5c, 1)[0], True)
+    if new_layout:
+        log_motion = symbol(symbols, "engine_platform::common::log_motion_event")[0]
+        require(elf.words(address + 0x4c, 1) == (0xaa1303e1,)
+                and branch_target(address + 0x58, elf.words(address + 0x58, 1)[0], True) == log_motion
+                and elf.words(log_motion + 0x24, 2) == (0xaa0103e0, 0xaa0103f4),
+                "Shared scene motion logger must receive the original event in x1")
+        action_call = log_motion + 0x2c
+    else:
+        require(elf.words(address + 0x58, 1) == (0xaa1303e0,), "Motion action query no longer receives event x1")
+        action_call = address + 0x5c
+    action_plt = branch_target(action_call, elf.words(action_call, 1)[0], True)
     require(import_at_plt(elf, imports, action_plt) == "input_MotionEvent_getActionMasked",
             "Shared scene no longer queries the event action")
     delegate = symbol(symbols, MOTION_DELEGATE)[0]
-    require(elf.words(address + 0x198, 2) == (0x91004280, 0xaa1303e1)
-            and branch_target(address + 0x1a0, elf.words(address + 0x1a0, 1)[0], True) == delegate,
+    forward = address + (0x110 if new_layout else 0x198)
+    require(elf.words(forward, 2) == (0x91004280, 0xaa1303e1)
+            and branch_target(forward + 8, elf.words(forward + 8, 1)[0], True) == delegate,
             "Shared scene no longer forwards the event to SceneDelegate in x1")
-    require(elf.words(address + 0x1a4, 5) == (0xa94e4ff4, 0xf9406bf5, 0xa94c7bfd, 0x9103c3ff, 0xd65f03c0),
+    require(elf.words(forward + 12, 5) == ((0xa9494ff4, 0xf94043f5, 0xa9477bfd, 0x910283ff, 0xd65f03c0)
+            if new_layout else (0xa94e4ff4, 0xf9406bf5, 0xa94c7bfd, 0x9103c3ff, 0xd65f03c0)),
             "Shared scene return path changed")
     accessibility = symbol(symbols, MOTION_ACCESSIBILITY)[0]
     require(elf.words(delegate + 0x18, 1) == (0xaa0103f4,)
@@ -475,15 +592,24 @@ def verify_motion_contract(elf, symbols, baseline):
             and branch_target(delegate + 0x54, elf.words(delegate + 0x54, 1)[0]) == accessibility,
             "SceneDelegate no longer forwards its event to AccessibilityPlugin")
     callers = {}
-    for suffix, call_offset in (("", 0x1c), ("_v2", baseline.get("motion_v2_call_offset", 0x24))):
+    for suffix, call_offset in (("", 0x18 if new_layout else 0x1c),
+                                ("_v2", baseline.get("motion_v2_call_offset", 0x24))):
         matches = [name for name in symbols
                    if name.startswith("<hyper_os_ui::scene::ffi::FfiUi_trait::FfiUi_MV<")
                    and "PlatformScene<app_launcher::launcher::components::ui::launcher_ui::LauncherUi>" in name
                    and name.endswith(">::on_motion_event" + suffix)]
         require(len(matches) == 1, "No unique LauncherUi motion caller" + suffix)
-        caller = symbol(symbols, matches[0])[0]
+        caller, caller_size = symbol(symbols, matches[0])
         require(caller == baseline["motion_caller" + suffix], "LauncherUi motion caller differs from baseline")
-        require(elf.words(caller + call_offset - 16, 4) == (0xaa0003f4, 0x91008000, 0xaa0203e1, 0xaa0203f3)
+        if new_layout:
+            wrapper_prologue = (0xd101c3ff, 0xa9037bfd, 0xa9045ff8, 0xa90557f6, 0xa9064ff4, 0x9100c3fd) if suffix else (
+                0xa9be7bfd, 0xa9014ff4, 0x910003fd)
+            require(caller_size == (0x304 if suffix else 0x64)
+                    and elf.words(caller, len(wrapper_prologue)) == wrapper_prologue,
+                    "LauncherUi motion wrapper must pass the unadjusted scene x0")
+        arguments = (0xaa0203e1, 0xaa0203f3, 0xaa0003f4) if new_layout else (
+            0xaa0003f4, 0x91008000, 0xaa0203e1, 0xaa0203f3)
+        require(elf.words(caller + call_offset - len(arguments) * 4, len(arguments)) == arguments
                 and branch_target(caller + call_offset, elf.words(caller + call_offset, 1)[0], True) == address,
                 "LauncherUi caller no longer forwards its event x2 into shared entry x1")
         callers["on_motion_event" + suffix] = {"address": hex(caller), "call": hex(caller + call_offset)}
@@ -494,7 +620,7 @@ def verify_motion_contract(elf, symbols, baseline):
     import_calls = {
         "input_MotionEvent_clone": (clone_call, True, "void* (void*)"),
         "input_MotionEvent_setAction": (clone_call + 12, True, "void (void*, i32)"),
-        "input_MotionEvent_drop": (baseline["motion_caller"] + 0x54, False, "void (void*)"),
+        "input_MotionEvent_drop": (baseline["motion_caller"] + (0x50 if new_layout else 0x54), False, "void (void*)"),
     }
     import_evidence = {}
     for name, (call, link, abi) in import_calls.items():
@@ -502,8 +628,9 @@ def verify_motion_contract(elf, symbols, baseline):
         require(import_at_plt(elf, imports, target) == name, "Missing or changed motion import: " + name)
         import_evidence[name] = {"call": hex(call), "plt": hex(target), "abi": abi}
     return {"address": hex(address), "symbol": MOTION_SCENE, "abi": "void (scene*, event*)",
-            "event_register": "x1", "prologue": [f"{word:08x}" for word in MOTION_PROLOGUE],
+            "event_register": "x1", "prologue": [f"{word:08x}" for word in prologue],
             "callers": callers, "delegate": hex(delegate), "accessibility": hex(accessibility),
+            "action_query": {"call": hex(action_call), "plt": hex(action_plt)},
             "imports": import_evidence}
 
 
@@ -606,6 +733,54 @@ def verify_semantics_contract(launcher, symbols, engine):
             "scope": "7748 static structure only; runtime fingerprints, live callback, holder lifetime and device outcome must also be checked"}
 
 
+def verify_item_decoder(elf, symbols):
+    """Pin the identical 9239/803311 ItemInfo layout independently of BL relocations."""
+    address, size = symbol(symbols, ITEM_DECODE)
+    require(size == 0x4c4, "ItemInfo decoder size changed")
+    decode_offsets = {
+        "core::option::Option<i64>": (0x2c, 0xb0, 0xbc),
+        "core::option::Option<i32>": (0x5c, 0x68, 0x74, 0x80, 0x8c, 0x98, 0xa4, 0xc8, 0xd4,
+                                     0x14c, 0x158, 0x164, 0x1dc, 0x20c, 0x218, 0x248, 0x2a0,
+                                     0x2d0, 0x2e0, 0x2f0),
+        "bool": (0x38, 0xe0, 0x104, 0x128, 0x134, 0x170, 0x194, 0x1b8, 0x1e8,
+                 0x224, 0x254, 0x278, 0x2b0, 0x2bc),
+        "hyper_api::intent::Intent": (0x48,),
+        "alloc::string::String": (0xf0, 0x114, 0x180, 0x1a4, 0x1c8, 0x1f8, 0x234, 0x264),
+        "alloc::vec::Vec<u8>": (0x288,),
+    }
+    expected = sorted((address + offset, symbol(symbols, "<" + kind + DECODE)[0])
+                      for kind, offsets in decode_offsets.items() for offset in offsets)
+    calls = direct_calls(elf, (address, size))
+    require(calls[:-1] == expected and calls[-1][0] == address + 0x310
+            and import_at_plt(elf, elf.plt_imports(), calls[-1][1]) == "memcpy",
+            "ItemInfo optional-field decoding order or final copy changed")
+    words = [0x94000000 if word & 0xfc000000 == 0x94000000 else word
+             for word in elf.words(address, size // 4)]
+    digest = hashlib.sha256(struct.pack("<" + "I" * len(words), *words)).hexdigest()
+    require(digest == "1e6b1502c115190e4cf8a9a959804a542fe03d8002e5cb8fd7be9df916e9ffd6",
+            "ItemInfo non-call instructions changed (optional tags, field layout or copy length)")
+    boolean = symbol(symbols, "<bool" + DECODE)[0]
+    require(elf.words(boolean, 11) == (0xa941240a, 0xaa0003e8, 0xeb09015f, 0x54000109,
+            0xf940050a, 0x3869694a, 0x91000529, 0xf9000d09, 0x7100015f, 0x1a9f07e0, 0xd65f03c0),
+            "Wire bool must consume one byte and test nonzero")
+    for kind, width, bound, advance, load, result in (
+            ("i32", 4, 0xf1000d9f, 0x91001129, 0xb86b6940, 0x2a0003e1),
+            ("i64", 8, 0xf1001d9f, 0x91002129, 0xf86b6940, 0xaa0003e1)):
+        integer = symbol(symbols, "<" + kind + DECODE)[0]
+        require(elf.words(integer, 12) == (0xa941240a, 0xaa0003e8, 0xeb09015f, 0x9a89314b,
+                0xcb0b014c, bound, 0x540000c9, 0xf940050a, advance, 0xf9000d09, load, 0xd65f03c0),
+                f"Wire {kind} must consume {width} little-endian bytes with a bounds check")
+        option = symbol(symbols, "<core::option::Option<" + kind + ">" + DECODE)
+        require(direct_calls(elf, option) == [(option[0] + 0x10, boolean), (option[0] + 0x1c, integer)]
+                and elf.words(option[0] + 0xc, 1) == (0xaa0003f3,)
+                and elf.words(option[0] + 0x14, 2) == (0x340000c0, 0xaa1303e0)
+                and elf.words(option[0] + 0x20, 2) == (result, 0x52800020),
+                "Wire Option must decode its integer only after a true bool tag: " + kind)
+    return {"size": hex(size), "normalized_sha256": digest, "decoder_calls": len(expected),
+            "option_tag_bytes": 1, "i32_bytes": 4, "i64_bytes": 8,
+            "normalization": "Only BL displacement bits are cleared; every call target is checked separately"}
+
+
 def verify(sample, llvm_nm, profile, batch_op=None, move_op=None, flutter=None):
     require(flutter is None or profile == "7748", "--flutter semantics contract is verified only for profile 7748")
     data = sample.read_bytes()
@@ -649,6 +824,7 @@ def verify(sample, llvm_nm, profile, batch_op=None, move_op=None, flutter=None):
     require(elf.words(reload_address, 4) == PROLOGUE, "Reload prologue differs from baseline")
     vector = symbol(symbols, VECTOR_DECODE)
     item = symbol(symbols, ITEM_DECODE)
+    item_layout = verify_item_decoder(elf, symbols) if profile in ("9239", "803311") else None
     move_calls = direct_calls(elf, symbol(symbols, WIRE_PREFIX + "move_item_in_database_impl"))
     item_call_indices = [index for index, (_, target) in enumerate(move_calls) if target == item[0]]
     require(len(item_call_indices) == 1, "Single-item move must decode exactly one ItemInfo")
@@ -736,6 +912,7 @@ def verify(sample, llvm_nm, profile, batch_op=None, move_op=None, flutter=None):
             "operations": operations, "reload": {"address": hex(reload_address), "symbol": RELOAD,
             "prologue": [f"{word:08x}" for word in PROLOGUE]},
             "decoder": {"vector": hex(vector[0]), "item": hex(item[0]), "count_type": "i32",
+                        "item_layout": item_layout,
                         "move_arguments": move_arguments, "move_tail_bytes": 20,
                         "move_end_call": hex(decode_calls[-1][0]),
                         "single_item_database": single_item_database,
@@ -784,7 +961,8 @@ def main():
         print(f"  system click: {evidence['system_click']['address']}; effect 0 / current-user Option 1 to public audio API verified")
         print(f"  motion: {evidence['motion']['address']}; void (scene*, event*) with event x1; LauncherUi callers and clone/setAction/drop imports verified")
         print(f"  focus: {evidence['lifecycle']['focus']['address']}; void (window*, bool) with focus w1 verified")
-        print(f"  key: {evidence['lifecycle']['key']['address']}; bool (scene*, event*) with event x1 and key getter imports verified")
+        key = evidence['lifecycle']['key']
+        print(f"  key: {key['address']}; {key['abi']} with event {key['event_register']} and key getter imports verified")
         print(f"  back gesture: {evidence['lifecycle']['back']['address']}; void (helper*) with committed gesture caller and callback cleanup verified")
         print(f"  edge redirect: {evidence['lifecycle']['redirect']['address']}; native void (bool) setter verified")
         if "semantics" in evidence:

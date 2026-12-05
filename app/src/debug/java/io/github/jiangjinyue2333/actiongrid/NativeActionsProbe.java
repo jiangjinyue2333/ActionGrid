@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.ArrayList;
@@ -63,6 +64,15 @@ public final class NativeActionsProbe extends Instrumentation {
             android.accessibilityservice.AccessibilityServiceInfo info = ui.getServiceInfo();
             info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
             ui.setServiceInfo(info);
+            StringBuffer announcements = new StringBuffer();
+            if (arguments.containsKey("captureEvents")) {
+                ui.setOnAccessibilityEventListener(event -> {
+                    if (event.getEventType() == AccessibilityEvent.TYPE_ANNOUNCEMENT
+                            && "com.miui.home".contentEquals(String.valueOf(event.getPackageName()))) {
+                        announcements.append("ANNOUNCEMENT ").append(event.getText()).append('\n');
+                    }
+                });
+            }
             if (arguments.containsKey("quietServices")) {
                 SystemClock.sleep(9000);
                 finish(code, result);
@@ -96,6 +106,11 @@ public final class NativeActionsProbe extends Instrumentation {
                 output.append("ACCESSIBILITY_FOCUS ").append(focused == null ? "null"
                         : focused.getContentDescription()).append('\n');
                 if (focused != null) focused.recycle();
+                if (arguments.containsKey("captureEvents")) {
+                    SystemClock.sleep(2000);
+                    ui.setOnAccessibilityEventListener(null);
+                    output.append(announcements);
+                }
                 result.putString("stream", output.toString());
                 finish(code, result);
                 return;
@@ -173,7 +188,8 @@ public final class NativeActionsProbe extends Instrumentation {
                     }
                     if ((expected.isEmpty() || visible.toString().contains(expected))
                             && (!isPageAction() || pageChanged)
-                            && (!isFolderAction() || virtualNodes == 0)
+                            && (!isFolderAction() || (virtualNodes == 0
+                            && !visible.toString().contains(arguments.getString("source", ""))))
                             && (!arguments.containsKey("requireVirtual") || virtualNodes > 0)
                             && (!arguments.containsKey("place") || placementConfirmed)) break;
                     SystemClock.sleep(250);
@@ -342,7 +358,7 @@ public final class NativeActionsProbe extends Instrumentation {
         }
         if (node.getContentDescription() != null) {
             String description = node.getContentDescription().toString();
-            if (!executed && description.startsWith("第 ")
+            if (!executed && isPageIndicator(description)
                     && ("page-next".equals(requestedMode)
                     || "page-previous".equals(requestedMode))) {
                 int action = "page-next".equals(requestedMode)
@@ -478,7 +494,7 @@ public final class NativeActionsProbe extends Instrumentation {
     private static String findPageIndicator(AccessibilityNodeInfo node) {
         if (node == null) return "";
         CharSequence description = node.getContentDescription();
-        if (description != null && description.toString().startsWith("第 ")) {
+        if (description != null && isPageIndicator(description.toString())) {
             return description.toString();
         }
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -486,6 +502,10 @@ public final class NativeActionsProbe extends Instrumentation {
             if (!page.isEmpty()) return page;
         }
         return "";
+    }
+
+    private static boolean isPageIndicator(String description) {
+        return description.matches("\\s*第\\s*[0-9]+\\s*页共\\s*[0-9]+\\s*页\\s*");
     }
 
     private boolean ordinalMatches(String key, int ordinal) {

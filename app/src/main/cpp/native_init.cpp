@@ -293,10 +293,12 @@ using LauncherMotionFn = void (*)(void *, void *);
 LauncherMotionFn g_original_launcher_motion = nullptr;
 using LauncherFocusFn = void (*)(void *, bool);
 using LauncherKeyFn = bool (*)(void *, void *);
+using LauncherKeyWithDelegateFn = bool (*)(void *, void *, void *);
 using LauncherBackFn = void (*)(void *);
 using LauncherRedirectFn = void (*)(bool);
 LauncherFocusFn g_original_launcher_focus = nullptr;
 LauncherKeyFn g_original_launcher_key = nullptr;
+LauncherKeyWithDelegateFn g_original_launcher_key_with_delegate = nullptr;
 LauncherBackFn g_original_launcher_back = nullptr;
 LauncherRedirectFn g_original_launcher_redirect = nullptr;
 LauncherMotionFn g_original_back_motion = nullptr;
@@ -500,6 +502,7 @@ std::atomic<bool> g_folder_refresh_active{false};
 std::atomic<bool> g_folder_refresh_querying{false};
 std::atomic<uint64_t> g_folder_refresh_focus_generation{0};
 std::string g_folder_refresh_title, g_folder_refresh_source, g_folder_refresh_target;
+ObservedNode g_folder_refresh_previous_source{};
 Bounds g_folder_refresh_scroll_bounds{};
 std::atomic<bool> g_folder_refresh_scroll_requested{false};
 bool g_folder_refresh_after = false;
@@ -1032,6 +1035,9 @@ LauncherWorkspaceReloadFn resolveWorkspaceReloadForProfile(
         case LauncherAbiProfile::kCurrent9239:
             offset = 0x7d4c68;
             break;
+        case LauncherAbiProfile::kCurrent803311:
+            offset = 0x7f7de4;
+            break;
         case LauncherAbiProfile::kUnknown:
             return nullptr;
     }
@@ -1082,6 +1088,9 @@ void resolveGridCounts(LauncherAbiProfile profile) {
     } else if (profile == LauncherAbiProfile::kCurrent9239) {
         offsetX = 0x6ed3f4;
         offsetY = 0x6ed4a0;
+    } else if (profile == LauncherAbiProfile::kCurrent803311) {
+        offsetX = 0x705a54;
+        offsetY = 0x705b00;
     } else if (profile == LauncherAbiProfile::kLegacy7748) {
         offsetX = 0x6c5a74;
         offsetY = 0x6c5b20;
@@ -1837,7 +1846,8 @@ void ensureDiagnosticsWorker() {
             && profile != LauncherAbiProfile::kCurrent8565
             && profile != LauncherAbiProfile::kCurrent8584
             && profile != LauncherAbiProfile::kCurrent8593
-            && profile != LauncherAbiProfile::kCurrent9239) return;
+            && profile != LauncherAbiProfile::kCurrent9239
+            && profile != LauncherAbiProfile::kCurrent803311) return;
     void *runtime = g_runtime_shared_address.load(std::memory_order_acquire);
     if (runtime == nullptr || g_original_content_resolver_new == nullptr
             || g_content_resolver_delete == nullptr || g_content_resolver_call == nullptr
@@ -2400,6 +2410,7 @@ const char *launcherAbiProfileName(LauncherAbiProfile profile) {
         case LauncherAbiProfile::kCurrent8584: return "8.01.02.8584";
         case LauncherAbiProfile::kCurrent8593: return "8.01.02.8593";
         case LauncherAbiProfile::kCurrent9239: return "8.01.02.9239";
+        case LauncherAbiProfile::kCurrent803311: return "8.01.03.311";
         case LauncherAbiProfile::kUnknown: return "unknown";
     }
     return "unknown";
@@ -2741,7 +2752,8 @@ bool liftNeedsNativeBack() {
                     || profile == LauncherAbiProfile::kCurrent8565
                     || profile == LauncherAbiProfile::kCurrent8584
                     || profile == LauncherAbiProfile::kCurrent8593
-                    || profile == LauncherAbiProfile::kCurrent9239)
+                    || profile == LauncherAbiProfile::kCurrent9239
+                    || profile == LauncherAbiProfile::kCurrent803311)
             && g_launcher_fingerprint_ready.load(std::memory_order_acquire)
             && g_launcher_system_compatible.load(std::memory_order_acquire)
             && g_original_back_motion != nullptr && g_original_launcher_back != nullptr
@@ -3366,46 +3378,37 @@ uint64_t eventSourceKey(int32_t host, int32_t virtualId) {
             | (static_cast<uint64_t>(static_cast<uint32_t>(virtualId)) << 32U);
 }
 
-bool looksLikePageIndicator(const std::string &value) {
-    constexpr char kPrefix[] = "第 ";
-    constexpr char kMiddle[] = " 页共 ";
-    constexpr char kSuffix[] = " 页";
-    constexpr size_t kSuffixLength = sizeof(kSuffix) - 1U;
-    return value.rfind(kPrefix, 0) == 0
-            && value.find(kMiddle, sizeof(kPrefix) - 1U) != std::string::npos
-            && value.size() >= kSuffixLength
-            && value.compare(value.size() - kSuffixLength, kSuffixLength, kSuffix) == 0;
-}
-
 bool parsePageIndicator(const std::string &description, int32_t &page,
         int32_t *totalPages = nullptr) {
-    size_t first = 0;
-    while (first < description.size()
-            && std::isspace(static_cast<unsigned char>(description[first]))) ++first;
-    size_t last = description.size();
-    while (last > first
-            && std::isspace(static_cast<unsigned char>(description[last - 1]))) --last;
-    if (first == last) return false;
-    const std::string value = description.substr(first, last - first);
-    if (!looksLikePageIndicator(value)) return false;
-    const char *start = value.c_str() + 4; // UTF-8 "第 "
+    // Home 803311 omits spaces in "第1页共7页"; accept both native formats.
+    std::string value;
+    for (unsigned char character : description) {
+        if (!std::isspace(character)) value.push_back(static_cast<char>(character));
+    }
+    constexpr char kPrefix[] = "第";
+    constexpr char kMiddle[] = "页共";
+    if (value.rfind(kPrefix, 0) != 0) return false;
+    const char *start = value.c_str() + sizeof(kPrefix) - 1U;
+    if (*start < '0' || *start > '9') return false;
     char *end = nullptr;
     long parsed = std::strtol(start, &end, 10);
-    if (end == start || parsed <= 0 || parsed > std::numeric_limits<int32_t>::max()) {
+    if (parsed <= 0 || parsed > std::numeric_limits<int32_t>::max()
+            || std::strncmp(end, kMiddle, sizeof(kMiddle) - 1U) != 0) {
         return false;
     }
+    const char *totalStart = end + sizeof(kMiddle) - 1U;
+    if (*totalStart < '0' || *totalStart > '9') return false;
+    long parsedTotal = std::strtol(totalStart, &end, 10);
+    if (parsedTotal < parsed || parsedTotal > std::numeric_limits<int32_t>::max()
+            || std::strcmp(end, "页") != 0) return false;
     page = static_cast<int32_t>(parsed);
-    if (totalPages != nullptr) {
-        constexpr char kMiddle[] = " 页共 ";
-        const size_t middle = value.find(kMiddle, 4);
-        if (middle == std::string::npos) return false;
-        const char *totalStart = value.c_str() + middle + sizeof(kMiddle) - 1U;
-        long parsedTotal = std::strtol(totalStart, &end, 10);
-        if (end == totalStart || parsedTotal <= 0
-                || parsedTotal > std::numeric_limits<int32_t>::max()) return false;
-        *totalPages = static_cast<int32_t>(parsedTotal);
-    }
+    if (totalPages != nullptr) *totalPages = static_cast<int32_t>(parsedTotal);
     return true;
+}
+
+bool looksLikePageIndicator(const std::string &value) {
+    int32_t page = 0;
+    return parsePageIndicator(value, page);
 }
 
 bool rememberVisibleScreen(const std::string &description) {
@@ -4729,6 +4732,7 @@ bool beginFolderRefresh() {
     std::lock_guard lock(g_folder_refresh_mutex);
     g_folder_refresh_focus_generation.store(g_focus_generation.load());
     g_folder_refresh_stage = 0;
+    g_folder_refresh_previous_source.id = -1;
     g_folder_refresh_scroll_requested.store(false);
     g_folder_refresh_result.store(0);
     g_folder_refresh_active.store(true);
@@ -4829,8 +4833,22 @@ void advanceFolderRefresh(void *provider) {
         });
         if ((g_folder_refresh_stage == 1 || g_folder_refresh_stage == 4 || g_folder_refresh_stage == 5)
                 && grid == nodes.end()) {
-            actionNode = refreshedDesktopItem(nodes, g_folder_refresh_item,
-                    g_folder_refresh_stage == 4 ? g_folder_refresh_source : g_folder_refresh_title);
+            // The unchanged folder can still belong to the tree before reload. Do not
+            // announce insertion while the departing icon remains at its old position.
+            const auto &previous = g_folder_refresh_previous_source;
+            const bool sourceRemains = g_folder_refresh_stage == 5 && previous.id >= 0
+                    && std::any_of(nodes.begin(), nodes.end(), [&](const auto &node) {
+                        return node.resource == previous.resource && node.host == previous.host
+                                && node.window == previous.window && labelMatches(node.label, previous.label)
+                                && node.bounds.left <= previous.bounds.centerX()
+                                && node.bounds.right > previous.bounds.centerX()
+                                && node.bounds.top <= previous.bounds.centerY()
+                                && node.bounds.bottom > previous.bounds.centerY();
+                    });
+            if (!sourceRemains) {
+                actionNode = refreshedDesktopItem(nodes, g_folder_refresh_item,
+                        g_folder_refresh_stage == 4 ? g_folder_refresh_source : g_folder_refresh_title);
+            }
             action = g_folder_refresh_stage == 1 ? 16 : kAccessibilityFocusAction;
             nextStage = g_folder_refresh_stage == 1 ? 2 : 3;
         } else if (g_folder_refresh_stage == 2 && grid != nodes.end()) {
@@ -5282,7 +5300,7 @@ bool performNativeFolderPlacement(void *provider, int32_t nodeId) {
     if (g_model_move_running.exchange(true)) return false;
     if (!beginFolderRefresh()) { g_model_move_running.store(false); return false; }
     const auto eventSource = captureDropParentEventSource(nodeId);
-    std::thread([source, target = target.placement, targetIsFolder, targetLabel, eventSource, profile] {
+    std::thread([source, sourceNode, target = target.placement, targetIsFolder, targetLabel, eventSource, profile] {
         bool committed = false;
         FavoritePlacement folder = target;
         std::vector<FavoritePlacement> originals;
@@ -5358,6 +5376,10 @@ bool performNativeFolderPlacement(void *provider, int32_t nodeId) {
                 if (folderRefreshPending()) {
                     g_folder_refresh_title = targetIsFolder ? targetLabel : "文件夹";
                     g_folder_refresh_item = folder;
+                    if (source.container == -101
+                            || (source.container == kDesktopContainer && source.screen == target.screen)) {
+                        g_folder_refresh_previous_source = sourceNode;
+                    }
                     g_folder_refresh_stage = 5;
                 }
             }
@@ -5492,11 +5514,12 @@ void rememberRecentRemoval(const std::string &name) {
     ++g_pending_recent_removals[name];
 }
 
-void acknowledgeRecentRemoval(const std::string &name) {
+bool acknowledgeRecentRemoval(const std::string &name) {
     std::lock_guard lock(g_recent_state_mutex);
     auto it = g_pending_recent_removals.find(name);
-    if (it == g_pending_recent_removals.end()) return;
+    if (it == g_pending_recent_removals.end()) return false;
     if (--it->second <= 0) g_pending_recent_removals.erase(it);
+    return true;
 }
 
 std::vector<std::string> takePendingRecentRemovals() {
@@ -5648,16 +5671,17 @@ void onLauncherWindowFocus(void *window, bool focused) {
     updateLauncherRedirect();
 }
 
-bool forwardLauncherBackKey(void *scene, void *event) {
-    if (g_original_launcher_key == nullptr) return false;
+template <typename Forward>
+bool forwardLauncherBackKey(const Forward &forward) {
     const bool previous = g_forwarding_back_key;
     g_forwarding_back_key = true;
-    const bool result = g_original_launcher_key(scene, event);
+    const bool result = forward();
     g_forwarding_back_key = previous;
     return result;
 }
 
-bool onLauncherKey(void *scene, void *event) {
+template <typename Forward>
+bool handleLauncherKey(void *event, const Forward &forward) {
     markLauncherInputForeground();
     if (event != nullptr && g_key_code != nullptr && g_key_action != nullptr
             && g_key_code(event) == 4) {
@@ -5676,7 +5700,7 @@ bool onLauncherKey(void *scene, void *event) {
                 if (savedTime < 0 && keyTime >= 0) savedKeyTime.store(keyTime);
                 if (action == 0 && savedTime < 0) g_consume_back_up.store(true);
                 if (action == 1) g_consume_back_up.store(false, std::memory_order_release);
-                forwardLauncherBackKey(scene, event);
+                forwardLauncherBackKey(forward);
                 return true;
             }
             g_folder_lift_returned_to_desktop.store(false, std::memory_order_release);
@@ -5691,7 +5715,7 @@ bool onLauncherKey(void *scene, void *event) {
             if (returnFolderLiftToDesktop()) {
                 g_folder_return_key_time.store(keyTime, std::memory_order_release);
                 g_consume_back_up.store(true, std::memory_order_release);
-                forwardLauncherBackKey(scene, event);
+                forwardLauncherBackKey(forward);
                 return true;
             }
             if (g_consume_back_up.load(std::memory_order_acquire)
@@ -5713,17 +5737,31 @@ bool onLauncherKey(void *scene, void *event) {
             // Keep the original key-up event.  HyperOS commits the folder
             // close from the complete down/up pair; swallowing this half
             // leaves the folder open after the first Back.
-            forwardLauncherBackKey(scene, event);
+            forwardLauncherBackKey(forward);
             return true;
         }
         // Some accessibility services deliver only the key-up event.
         if (action == 1 && returnFolderLiftToDesktop()) {
             g_folder_return_key_up_time.store(keyTime, std::memory_order_release);
-            return forwardLauncherBackKey(scene, event);
+            return forwardLauncherBackKey(forward);
         }
         if (action == 1 && cancelLiftSession(-1)) return true;
     }
-    return g_original_launcher_key != nullptr && g_original_launcher_key(scene, event);
+    return forward();
+}
+
+bool onLauncherKey(void *scene, void *event) {
+    return handleLauncherKey(event, [=] {
+        return g_original_launcher_key != nullptr && g_original_launcher_key(scene, event);
+    });
+}
+
+bool onLauncherKeyWithDelegate(void *scene, void *delegate, void *event) {
+    // 803311 passes UiDelegate in x1 and the event in x2; preserve both on every forward path.
+    return handleLauncherKey(event, [=] {
+        return g_original_launcher_key_with_delegate != nullptr
+                && g_original_launcher_key_with_delegate(scene, delegate, event);
+    });
 }
 
 void onLauncherBack(void *helper) {
@@ -5771,7 +5809,8 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
     const bool current = profile == LauncherAbiProfile::kCurrent8565
             || profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593
-            || profile == LauncherAbiProfile::kCurrent9239;
+            || profile == LauncherAbiProfile::kCurrent9239
+            || profile == LauncherAbiProfile::kCurrent803311;
     if ((!current && profile != LauncherAbiProfile::kLegacy7748)
             || !g_launcher_fingerprint_ready.load() || !g_launcher_system_compatible.load()
             || g_api == nullptr || g_api->hook_func == nullptr) {
@@ -5797,9 +5836,18 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             0xa90967faU, 0xa90a5ff8U, 0xa90b57f6U, 0xa90c4ff4U, 0x9101c3fdU};
     constexpr uint32_t backMotionPrologue[] = {0x6db82bebU, 0x6d0123e9U, 0xa9027bfdU,
             0xa9036ffcU, 0xa90467faU, 0xa9055ff8U, 0xa90657f6U, 0xa9074ff4U};
-    const uint32_t *focusCheck = focusPrologue;
-    const uint32_t *keyCheck = inputPrologue;
-    const uint32_t *backCheck = inputPrologue;
+    constexpr uint32_t focus803311Prologue[] = {0xd10303ffU, 0xa9067bfdU, 0xa9076ffcU,
+            0xa90867faU, 0xa9095ff8U, 0xa90a57f6U, 0xa90b4ff4U, 0x910183fdU};
+    constexpr uint32_t key803311Prologue[] = {0xd10503ffU, 0xa90e7bfdU, 0xa90f6ffcU,
+            0xa91067faU, 0xa9115ff8U, 0xa91257f6U, 0xa9134ff4U, 0x910383fdU};
+    constexpr uint32_t back803311Prologue[] = {0xd10403ffU, 0xa90a7bfdU, 0xa90b6ffcU,
+            0xa90c67faU, 0xa90d5ff8U, 0xa90e57f6U, 0xa90f4ff4U, 0x910283fdU};
+    constexpr uint32_t backMotion803311Prologue[] = {0xfc160feeU, 0x6d0133edU, 0x6d022bebU,
+            0x6d0323e9U, 0xa9047bfdU, 0xa9056ffcU, 0xa90667faU, 0xa9075ff8U};
+    const bool withDelegate = profile == LauncherAbiProfile::kCurrent803311;
+    const uint32_t *focusCheck = withDelegate ? focus803311Prologue : focusPrologue;
+    const uint32_t *keyCheck = withDelegate ? key803311Prologue : inputPrologue;
+    const uint32_t *backCheck = withDelegate ? back803311Prologue : inputPrologue;
     auto install = [&](uintptr_t offset, const uint32_t *prologue, size_t size,
             void *replacement, const char *name) -> void * {
         void *target = base + offset;
@@ -5812,15 +5860,18 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
                 "Launcher %s hook result=%d", name, result);
         return result == 0 ? backup : nullptr;
     };
-    const uintptr_t focusOffset = profile == LauncherAbiProfile::kCurrent9239 ? 0x79c418
+    const uintptr_t focusOffset = withDelegate ? 0x7a859c
+            : profile == LauncherAbiProfile::kCurrent9239 ? 0x79c418
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x778420
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x776420 : current ? 0x772360 : 0x757b34;
-    const uintptr_t keyOffset = profile == LauncherAbiProfile::kCurrent9239 ? 0x9b19a0
+    const uintptr_t keyOffset = withDelegate ? 0x9df838
+            : profile == LauncherAbiProfile::kCurrent9239 ? 0x9b19a0
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x980dc0
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x98058c : current ? 0x97a484 : 0x9736ec;
-    const uintptr_t backOffset = profile == LauncherAbiProfile::kCurrent9239 ? 0x74bb8c
+    const uintptr_t backOffset = withDelegate ? 0x7636a4
+            : profile == LauncherAbiProfile::kCurrent9239 ? 0x74bb8c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x729ed4
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x729d14 : current ? 0x725c54 : 0x720ffc;
@@ -5828,26 +5879,35 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             focusOffset, focusCheck, sizeof(focusPrologue),
             reinterpret_cast<void *>(&onLauncherWindowFocus), "window focus"));
     if (g_key_code != nullptr && g_key_action != nullptr) {
-        g_original_launcher_key = reinterpret_cast<LauncherKeyFn>(install(
+        void *keyBackup = install(
                 keyOffset, keyCheck, sizeof(inputPrologue),
-                reinterpret_cast<void *>(&onLauncherKey), "key"));
+                withDelegate ? reinterpret_cast<void *>(&onLauncherKeyWithDelegate)
+                        : reinterpret_cast<void *>(&onLauncherKey), "key");
+        if (withDelegate) {
+            g_original_launcher_key_with_delegate = reinterpret_cast<LauncherKeyWithDelegateFn>(keyBackup);
+        } else {
+            g_original_launcher_key = reinterpret_cast<LauncherKeyFn>(keyBackup);
+        }
     }
     g_original_launcher_back = reinterpret_cast<LauncherBackFn>(install(
             backOffset, backCheck, sizeof(inputPrologue),
             reinterpret_cast<void *>(&onLauncherBack), "back gesture"));
-    const uintptr_t redirectOffset = profile == LauncherAbiProfile::kCurrent9239 ? 0x6d5548
+    const uintptr_t redirectOffset = withDelegate ? 0x6edadc
+            : profile == LauncherAbiProfile::kCurrent9239 ? 0x6d5548
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x6b5c10
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x6b57f4 : current ? 0x6b1978 : 0x6ae0d8;
     g_original_launcher_redirect = reinterpret_cast<LauncherRedirectFn>(install(
             redirectOffset, redirectPrologue, sizeof(redirectPrologue),
             reinterpret_cast<void *>(&onLauncherRedirect), "back redirect"));
-    const uintptr_t backMotionOffset = profile == LauncherAbiProfile::kCurrent9239 ? 0x728c5c
+    const uintptr_t backMotionOffset = withDelegate ? 0x742540
+            : profile == LauncherAbiProfile::kCurrent9239 ? 0x728c5c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x707bc4
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x707a04 : current ? 0x7039c0 : 0x6fe948;
     g_original_back_motion = reinterpret_cast<LauncherMotionFn>(install(
-            backMotionOffset, backMotionPrologue, sizeof(backMotionPrologue),
+            backMotionOffset, withDelegate ? backMotion803311Prologue : backMotionPrologue,
+            sizeof(backMotionPrologue),
             reinterpret_cast<void *>(&onLauncherBackMotion), "back recognition"));
 }
 
@@ -5916,8 +5976,9 @@ void observeRecentSnapshot(void *provider, const std::vector<ObservedNode> &node
         g_recent_candidate_repeats = 1;
     }
     for (const auto &name : removed) {
-        acknowledgeRecentRemoval(name);
-        queueSurfaceAnnouncement(name + "已清除");
+        // A card also disappears when entering split-screen or freeform.
+        // Only an observed dismissal followed by disappearance proves removal.
+        if (acknowledgeRecentRemoval(name)) queueSurfaceAnnouncement(name + "已清除");
     }
 }
 
@@ -6115,7 +6176,8 @@ bool performDirectRecentAction(int32_t actionId, const AppTarget &target, int32_
     if (taskId < 0) return false;
     const auto profile = g_launcher_profile.load(std::memory_order_acquire);
     if (profile == LauncherAbiProfile::kCurrent8593
-            || profile == LauncherAbiProfile::kCurrent9239) {
+            || profile == LauncherAbiProfile::kCurrent9239
+            || profile == LauncherAbiProfile::kCurrent803311) {
         const uint32_t operation = actionId == kRecentSplitAction ? recentSplitOperation(profile)
                 : actionId == kRecentFreeformAction ? recentFreeformOperation(profile) : 0U;
         if (operation == 0 || !g_launcher_fingerprint_ready.load(std::memory_order_acquire)
@@ -7066,7 +7128,8 @@ void installSystemSoundHook(LauncherAbiProfile profile) {
             && profile != LauncherAbiProfile::kCurrent8565
             && profile != LauncherAbiProfile::kCurrent8584
             && profile != LauncherAbiProfile::kCurrent8593
-            && profile != LauncherAbiProfile::kCurrent9239)
+            && profile != LauncherAbiProfile::kCurrent9239
+            && profile != LauncherAbiProfile::kCurrent803311)
             || g_api == nullptr || g_api->hook_func == nullptr
             || g_system_sound_hook_attempted.load()) return;
     ElfFingerprint fingerprint{};
@@ -7092,6 +7155,29 @@ bool performActionImpl(void *provider, int32_t nodeId, int32_t actionId, void *a
     if (actionId == kMoveOutOfFolderAction) return performFolderMoveOut(provider, nodeId);
     if (isVirtualNode(nodeId) && (!g_lifted.load(std::memory_order_acquire)
             || virtualNodeDescription(nodeId).empty())) return false;
+    if (actionId == 16 && static_cast<SurfaceState>(g_surface_state.load()) == SurfaceState::kRecents
+            && g_create_node != nullptr && g_node_drop != nullptr) {
+        NodeResult node = g_create_node(provider, nodeId);
+        if ((node.absent & 1U) == 0 && node.node != nullptr) {
+            const bool clearAll = nodeString(node.node, 0x1b8) == "com.miui.home:id/clearAnimView";
+            g_node_drop(node.node);
+            if (clearAll) {
+                std::unordered_map<std::string, int32_t> previous;
+                {
+                    std::lock_guard lock(g_recent_state_mutex);
+                    previous = g_pending_recent_removals;
+                    g_pending_recent_removals = g_recent_card_counts;
+                }
+                const bool handled = g_original_perform_action != nullptr
+                        && g_original_perform_action(provider, nodeId, actionId, arguments);
+                if (!handled) {
+                    std::lock_guard lock(g_recent_state_mutex);
+                    g_pending_recent_removals = std::move(previous);
+                }
+                return handled;
+            }
+        }
+    }
     if (actionId == kMoveBeforeAction || actionId == kMoveAfterAction
             || actionId == kCreateFolderAction || (actionId == 16 && isVirtualNode(nodeId))) {
         nativeLog(ANDROID_LOG_INFO, "ActionGridNative",
@@ -7584,6 +7670,7 @@ void resolveLauncherApis(void *handle) {
             : profile == LauncherAbiProfile::kCurrent8584 ? 0xd47844
             : profile == LauncherAbiProfile::kCurrent8593 ? 0xd482e0
             : profile == LauncherAbiProfile::kCurrent9239 ? 0xd84c18
+            : profile == LauncherAbiProfile::kCurrent803311 ? 0xdb7310
             : profile == LauncherAbiProfile::kLegacy7748 ? 0xd37904 : 0;
     if (motionOffset != 0 && g_launcher_fingerprint_ready.load()
             && !g_launcher_motion_hook_attempted.exchange(true)
@@ -7597,7 +7684,10 @@ void resolveLauncherApis(void *handle) {
                         + motionOffset);
         constexpr uint32_t prologue[] = {
                 0xd103c3ffU, 0xa90c7bfdU, 0xf9006bf5U, 0xa90e4ff4U, 0x910303fdU};
-        if (target != nullptr && std::memcmp(target, prologue, sizeof(prologue)) == 0) {
+        constexpr uint32_t prologue803311[] = {
+                0xd10283ffU, 0xa9077bfdU, 0xf90043f5U, 0xa9094ff4U, 0x9101c3fdU};
+        const uint32_t *check = profile == LauncherAbiProfile::kCurrent803311 ? prologue803311 : prologue;
+        if (target != nullptr && std::memcmp(target, check, sizeof(prologue)) == 0) {
             void *backup = nullptr;
             int result = g_api->hook_func(target,
                     reinterpret_cast<void *>(&onLauncherMotion), &backup);

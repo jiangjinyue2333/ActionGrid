@@ -51,6 +51,22 @@ static_assert(deleteItemOperation(LauncherAbiProfile::kCurrent9239) == 827U);
 static_assert(supportsFolderTransactions(LauncherAbiProfile::kCurrent9239));
 static_assert(recentFreeformOperation(LauncherAbiProfile::kCurrent9239) == 1033U);
 static_assert(recentSplitOperation(LauncherAbiProfile::kCurrent9239) == 798U);
+static_assert(launcherAbiProfileForFingerprint(observed(kCurrent803311LauncherFingerprint))
+        == LauncherAbiProfile::kCurrent803311);
+static_assert(launcherAbiProfileForFingerprint({kCurrent803311LauncherFingerprint.first ^ 1,
+        kCurrent803311LauncherFingerprint.second, true}) == LauncherAbiProfile::kUnknown);
+static_assert(launcherAbiProfileForFingerprint({kCurrent803311LauncherFingerprint.first,
+        kCurrent803311LauncherFingerprint.second ^ 1, true}) == LauncherAbiProfile::kUnknown);
+static_assert(launcherAbiProfileForFingerprint({kCurrent803311LauncherFingerprint.first,
+        kCurrent803311LauncherFingerprint.second, false}) == LauncherAbiProfile::kUnknown);
+static_assert(singleMoveOperation(LauncherAbiProfile::kCurrent803311) == 851U);
+static_assert(batchMoveOperation(LauncherAbiProfile::kCurrent803311) == 875U);
+static_assert(insertItemOperation(LauncherAbiProfile::kCurrent803311) == 847U);
+static_assert(deleteItemOperation(LauncherAbiProfile::kCurrent803311) == 838U);
+static_assert(supportsFolderTransactions(LauncherAbiProfile::kCurrent803311));
+static_assert(recentFreeformOperation(LauncherAbiProfile::kCurrent803311) == 1054U);
+static_assert(recentSplitOperation(LauncherAbiProfile::kCurrent803311) == 809U);
+static_assert(!needsSurfaceTransitionAnnouncement(LauncherAbiProfile::kCurrent803311));
 static_assert([] {
     for (auto profile : {LauncherAbiProfile::kUnknown, LauncherAbiProfile::kLegacy7653,
             LauncherAbiProfile::kLegacy7722, LauncherAbiProfile::kLegacy7748,
@@ -70,6 +86,26 @@ constexpr auto legacyAidl = observed(kLegacyAidlFingerprint);
 constexpr auto legacyUi = observed(kLegacyUiFingerprint);
 constexpr auto currentAidl = observed(kCurrentAidlFingerprint);
 constexpr auto currentUi = observed(kCurrentUiFingerprint);
+constexpr auto system408Private = observed(kSystem408PrivateFingerprint);
+constexpr auto system408Aidl = observed(kSystem408AidlFingerprint);
+static_assert(knownSystemAbi(system408Private, system408Aidl, currentUi));
+static_assert(!knownSystemAbi(privateAbi, system408Aidl, currentUi));
+static_assert(!knownSystemAbi(system408Private, currentAidl, currentUi));
+static_assert(!knownSystemAbi(system408Private, system408Aidl, legacyUi));
+static_assert(launcherMatchesSystemAbi(LauncherAbiProfile::kCurrent803311,
+        system408Private, system408Aidl, currentUi));
+static_assert(!launcherMatchesSystemAbi(LauncherAbiProfile::kUnknown,
+        system408Private, system408Aidl, currentUi));
+static_assert([] {
+    for (auto profile : {LauncherAbiProfile::kLegacy7653, LauncherAbiProfile::kLegacy7722,
+            LauncherAbiProfile::kLegacy7748, LauncherAbiProfile::kCurrent8565,
+            LauncherAbiProfile::kCurrent8584, LauncherAbiProfile::kCurrent8593,
+            LauncherAbiProfile::kCurrent9239}) {
+        if (launcherMatchesSystemAbi(profile, system408Private, system408Aidl, currentUi)) return false;
+    }
+    return !launcherMatchesSystemAbi(LauncherAbiProfile::kCurrent803311, privateAbi, currentAidl, currentUi)
+            && !launcherMatchesSystemAbi(LauncherAbiProfile::kCurrent803311, privateAbi, legacyAidl, legacyUi);
+}());
 // An unknown launcher retains basic actions only when the entire system pair is known.
 static_assert(knownSystemAbi(privateAbi, legacyAidl, legacyUi));
 static_assert(knownSystemAbi(privateAbi, currentAidl, currentUi));

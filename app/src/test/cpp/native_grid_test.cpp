@@ -527,6 +527,7 @@ struct AccessibilityCapture {
         g_key_code = nullptr; g_key_action = nullptr;
         g_key_down_time = nullptr;
         g_original_launcher_focus = nullptr; g_original_launcher_key = nullptr;
+        g_original_launcher_key_with_delegate = nullptr;
         g_original_launcher_back = nullptr;
         g_original_launcher_redirect = nullptr;
         g_original_back_motion = nullptr;
@@ -770,6 +771,37 @@ void mixedGridOverridesNativeIconOnlyTraversal() {
     setTraversalAfterForVirtualNode(returnedNode.data(), 0);
     require(traversalCall.previous == 111 && beforeCall.previous == 112,
             "empty column is not between the current real QQ and WeChat nodes");
+}
+
+void compactPageIndicatorKeepsPageAndSpeechInSync() {
+    for (const char *text : {"第1页共7页", "第 1 页共 7 页", "\n第1页共7页\n"}) {
+        int32_t page = -1, total = -1;
+        require(looksLikePageIndicator(text) && parsePageIndicator(text, page, &total)
+                        && page == 1 && total == 7,
+                "page parser must accept both native label formats");
+    }
+    for (const char *text : {"第0页共7页", "第8页共7页", "第1x页共7页", "第1页共x页",
+            "第2147483648页共7页", "第1页共999999999999999999999页", "第1页共7项", "第1页共7页尾"}) {
+        int32_t page = -1, total = -1;
+        require(!looksLikePageIndicator(text) && !parsePageIndicator(text, page, &total)
+                        && page == -1 && total == -1, "invalid page label mutated page state");
+    }
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
+    g_visible_screen.store(0); g_page_state_known.store(true); g_total_pages.store(7);
+    g_snapshot.ready = true; g_snapshot.pageCounts = {{1, 4}, {2, 2}};
+    returnedNode = testNode(30, -1, {0, 600, 400, 650}, "", "第2页共7页");
+    onCreateNode(reinterpret_cast<void *>(1), 30);
+    require(g_visible_screen.load() == 1 && g_total_pages.load() == 7
+                    && events.size() == 1 && events.front().text == u"第 2 页共 2 项",
+            "compact page node did not refresh the page and item-count announcement");
+    TestNode delayed{};
+    putField(delayed, kEventTypeOffset, kTypeAnnouncement);
+    putField(delayed, kEventSourceOffset, kFlutterPageAnnouncementSource);
+    putField(delayed, kEventWindowOffset, int32_t{8});
+    putString(delayed, kEventTextOffset, "第2页共7页");
+    bool suppressed = false;
+    require(rewritePageScrollEvent(delayed.data(), suppressed) && suppressed && events.size() == 1,
+            "compact native page event duplicated the item-count announcement");
 }
 
 void pageIndicatorAnnouncesBeforeDelayedFlutterEvent() {
@@ -1137,6 +1169,7 @@ constexpr std::pair<LauncherAbiProfile, bool> kSurfaceAnnouncementCases[] = {
     {LauncherAbiProfile::kCurrent8584, true},
     {LauncherAbiProfile::kCurrent8593, true},
     {LauncherAbiProfile::kCurrent9239, false},
+    {LauncherAbiProfile::kCurrent803311, false},
     {LauncherAbiProfile::kUnknown, false},
 };
 
@@ -1276,6 +1309,42 @@ void folderBackKeyCycleClearsTheFirstBackMarker() {
             "second folder Back key cycle was not consumed");
     require(!g_lifted.load() && forwardedKeys == 4,
             "second folder Back key cycle did not cancel the retained lift");
+}
+
+void delegateKeyPreservesArgumentsAndFolderBackFlow() {
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
+    prepareGrid();
+    g_lifted_folder_container.store(241);
+    g_folder_lift_in_folder.store(true);
+    g_key_code = +[](void *event) { return static_cast<TestKey *>(event)->code; };
+    g_key_action = +[](void *event) { return static_cast<TestKey *>(event)->action; };
+    g_key_down_time = +[](void *event) { return static_cast<TestKey *>(event)->downTime; };
+    static std::vector<void *> forwarded;
+    forwarded.clear();
+    g_original_launcher_key_with_delegate = +[](void *scene, void *delegate, void *event) {
+        require(scene == reinterpret_cast<void *>(1) && delegate == reinterpret_cast<void *>(2),
+                "new key ABI lost the scene or UiDelegate argument");
+        auto *key = static_cast<TestKey *>(event);
+        require(g_forwarding_back_key == (key->code == 4), "new ABI lost folder Back forwarding context");
+        forwarded.push_back(event);
+        return key->code == 66;
+    };
+    auto key = [](TestKey &event) {
+        return onLauncherKeyWithDelegate(reinterpret_cast<void *>(1), reinterpret_cast<void *>(2), &event);
+    };
+    TestKey other{66, 0}, firstDown{4, 0, 1}, firstUp{4, 1, 2};
+    require(key(other) && forwarded == std::vector<void *>{&other} && g_lifted.load(),
+            "new key ABI changed ordinary key result or cancelled the lift");
+    require(key(firstDown) && key(firstUp) && g_lifted.load() && !g_folder_lift_in_folder.load(),
+            "new key ABI did not close the folder while preserving the lift");
+    require(key(firstDown) && key(firstUp) && g_lifted.load(),
+            "redispatched new ABI Back cancelled the folder lift");
+    require(forwarded == std::vector<void *>({&other, &firstDown, &firstUp, &firstDown, &firstUp}),
+            "new key ABI did not preserve the original event pointers");
+    TestKey secondDown{4, 0, 3}, secondUp{4, 1, 3};
+    require(key(secondDown) && key(secondUp) && !g_lifted.load() && forwarded.size() == 5
+                    && !g_forwarding_back_key,
+            "second new ABI Back failed to cancel or leaked forwarding state");
 }
 
 void folderReturnRebuildsTheSavedDesktopGrid() {
@@ -1679,6 +1748,7 @@ void checkRecentFrbWire(LauncherAbiProfile profile, uint32_t freeformOp, uint32_
 void recentProfilesUseVerifiedFrbWire() {
     checkRecentFrbWire(LauncherAbiProfile::kCurrent8593, 1026, 792);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent9239, 1033, 798);
+    checkRecentFrbWire(LauncherAbiProfile::kCurrent803311, 1054, 809);
 }
 
 void emptyMoveRejectsOutOfGridDestination() {
@@ -1889,6 +1959,7 @@ void currentEmptyPlacementCommitsBeforeVerification() {
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8584);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8593);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent9239);
+    checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent803311);
 }
 
 void cancelRemovesVirtualGridAndFocus() {
@@ -1922,6 +1993,47 @@ void setChildren(TestNode &node, const std::vector<int64_t> &children) {
 
 bool acceptFolderFocus = false, cancelDuringFolderFocus = false;
 int folderFocusCalls = 0;
+
+void folderInsertionWaitsForDepartingDesktopIcon() {
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
+    struct Cleanup { ~Cleanup() { g_folder_refresh_active.store(false); } } cleanup;
+    prepareGrid();
+    g_node_drop = +[](void *) {};
+    g_lifted.store(false);
+    g_launcher_window_focused.store(1);
+    g_folder_refresh_querying.store(false);
+    readerTree.clear();
+    readerTree.emplace(-1, testNode(10, -1, {0, 0, 400, 600},
+            "com.miui.home:id/screen_content", ""));
+    readerTree.emplace(11, testNode(11, 10, {0, 0, 100, 100}, "com.miui.home:id/icon_icon", "Stash"));
+    readerTree.emplace(12, testNode(12, 10, {100, 0, 200, 100}, "com.miui.home:id/folder", "文件夹"));
+    readerTree.emplace(80, testNode(80, 10, {0, 600, 400, 620}, "", "第3页共7页"));
+    childIds = {(int64_t{11} << 32) | 7, (int64_t{12} << 32) | 7, (int64_t{80} << 32) | 7};
+    setChildren(readerTree.at(-1), childIds);
+    g_original_create_node = +[](void *, int32_t id) -> NodeResult {
+        const auto found = readerTree.find(id);
+        return found == readerTree.end() ? NodeResult{1, nullptr} : NodeResult{0, found->second.data()};
+    };
+    folderFocusCalls = 0;
+    g_original_perform_action = +[](void *, int32_t id, int32_t action, void *) {
+        require(id == 12 && action == kAccessibilityFocusAction, "insertion focused the wrong target");
+        ++folderFocusCalls;
+        return true;
+    };
+    require(beginFolderRefresh(), "insertion refresh did not start");
+    g_folder_refresh_stage = 5;
+    g_folder_refresh_title = "文件夹";
+    g_folder_refresh_item = {65, kDesktopContainer, 3, 1, 0, 1, 1, 2};
+    g_folder_refresh_previous_source = {11, 10, 7, 8, {0, 0, 100, 100},
+            "com.miui.home:id/icon_icon", "Stash"};
+    advanceFolderRefresh(reinterpret_cast<void *>(1));
+    require(folderFocusCalls == 0 && g_folder_refresh_result.load() == 0,
+            "old folder node falsely confirmed insertion while source remained visible");
+    readerTree.erase(11);
+    advanceFolderRefresh(reinterpret_cast<void *>(1));
+    require(folderFocusCalls == 1 && g_folder_refresh_result.load() == 1,
+            "refreshed desktop did not confirm the folder after source removal");
+}
 
 void folderRefreshWaitsForAcceptedFocus() {
     AccessibilityCapture capture;
@@ -2426,6 +2538,7 @@ void surfaceAnnouncementsOnlySupplementOlderHome() {
             std::vector<ObservedNode> cards{{55, -1, 7, 8, {0, 0, 100, 100},
                     "", "测试程序,未加锁"}};
             observeRecentSnapshot(provider, cards);
+            rememberRecentRemoval("测试程序");
             observeRecentSnapshot(provider, {});
             observeRecentSnapshot(provider, {});
             if (delayed) g_event_controller.store(nullptr);
@@ -2447,6 +2560,60 @@ void surfaceAnnouncementsOnlySupplementOlderHome() {
                     "a later Recents entry ignored the launcher speech policy");
         }
     }
+}
+
+void recentRemovalNeedsObservedDismissal() {
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
+    g_launcher_window_focused.store(1);
+    auto *provider = reinterpret_cast<void *>(1);
+    setSurfaceState(SurfaceState::kRecents, provider);
+    const std::vector<ObservedNode> cards{
+            {55, -1, 7, 8, {0, 0, 100, 600}, "", "测试程序,未加锁"},
+            {56, -1, 7, 8, {100, 0, 200, 600}, "", "保留程序,已加锁"}};
+    const std::vector<ObservedNode> remaining{cards[1]};
+    auto removedSpeech = [] {
+        return std::count_if(events.begin(), events.end(), [](const auto &event) {
+            return event.type == kTypeAnnouncement && event.text == u"测试程序已清除";
+        });
+    };
+    auto settle = [&](const std::vector<ObservedNode> &nodes) {
+        observeRecentSnapshot(provider, nodes);
+        observeRecentSnapshot(provider, nodes);
+    };
+    settle(cards);
+    settle(remaining);
+    require(removedSpeech() == 0, "split/freeform disappearance was announced as dismissal");
+
+    settle(cards);
+    rememberRecentRemoval("测试程序");
+    settle(cards);
+    require(removedSpeech() == 0, "a submitted dismissal was announced before the card disappeared");
+    require(acknowledgeRecentRemoval("测试程序"), "failed dismissal lost its pending record");
+    settle(remaining);
+    require(removedSpeech() == 0, "a failed dismissal left a false removal announcement");
+
+    settle(cards);
+    returnedNode = testNode(55, -1, {0, 0, 100, 600}, "", "测试程序,未加锁");
+    handleRecentSwipeMotion(0, 50, 500);
+    handleRecentSwipeMotion(1, 50, 100);
+    settle(remaining);
+    settle(remaining);
+    require(removedSpeech() == 1, "observed swipe removal was lost or announced twice");
+
+    settle(cards);
+    returnedNode = testNode(57, -1, {0, 600, 200, 700},
+            "com.miui.home:id/clearAnimView", "清理全部任务");
+    g_original_perform_action = +[](void *, int32_t, int32_t, void *) { return false; };
+    require(!performActionImpl(provider, 57, 16, nullptr) && g_pending_recent_removals.empty(),
+            "failed clear-all retained pending removals");
+    g_original_perform_action = +[](void *, int32_t, int32_t, void *) { return true; };
+    require(performActionImpl(provider, 57, 16, nullptr), "clear-all did not reach Home");
+    settle(remaining);
+    require(removedSpeech() == 2, "clear-all lost confirmed removal feedback");
+    setSurfaceState(SurfaceState::kWorkspace, provider);
+    require(std::none_of(events.begin(), events.end(), [](const auto &event) {
+        return event.type == kTypeAnnouncement && event.text == u"保留程序已清除";
+    }), "clear-all announced a retained locked task as removed");
 }
 
 void realFocusReplacesVirtualDoubleTapTarget() {
@@ -2666,6 +2833,7 @@ int main() {
     int failures = 0;
     const std::pair<const char *, void (*)()> tests[] = {
         {"input injection decodes native Result<bool>", inputInjectionDecodesNativeResult},
+        {"folder insertion waits for the departing desktop icon", folderInsertionWaitsForDepartingDesktopIcon},
         {"folder gesture confirmation matches Home database relations",
                 folderPlacementConfirmationMatchesHomeDatabaseRelations},
         {"workspace semantics recovery detects only missing current-page icons", workspaceRecoveryUsesVisiblePageIcons},
@@ -2673,7 +2841,8 @@ int main() {
         {"folder reordering preserves unrelated member order", folderReorderPreservesUnmovedMembers},
         {"sparse ItemInfo preserves the verified 75-byte wire layout", sparseItemInfoKeepsTheVerifiedWireLayout},
         {"folder ItemInfo encodes UTF-8 title/label and all 35 fields", folderItemInfoEncodesUtf8TitleAndLabel},
-        {"8593/9239 recent actions use verified FRB bytes and reject unavailable capabilities", recentProfilesUseVerifiedFrbWire},
+        {"verified recent profiles preserve FRB bytes and reject unavailable capabilities", recentProfilesUseVerifiedFrbWire},
+        {"new key ABI preserves delegate, event, and two-stage folder Back", delegateKeyPreservesArgumentsAndFolderBackFlow},
         {"folder identity uses visible members to disambiguate", folderIdentityUsesVisibleMembersToDisambiguate},
         {"folder identity ignores icons outside the open grid", folderIdentityIgnoresIconsOutsideTheOpenGrid},
         {"folder refresh stops touch input after cancellation", folderRefreshInputStopsAfterCancellation},
@@ -2704,6 +2873,7 @@ int main() {
         {"cancel restores normal accessibility", cancelRemovesVirtualGridAndFocus},
         {"rebuilt icon IDs stay in the mixed traversal", traversalUsesCurrentRealIconIdentity},
         {"QQ - empty column - WeChat traversal in both directions", mixedGridOverridesNativeIconOnlyTraversal},
+        {"compact page labels keep page state and speech in sync", compactPageIndicatorKeepsPageAndSpeechInSync},
         {"confirmed page speaks before delayed Flutter event without duplicates", pageIndicatorAnnouncesBeforeDelayedFlutterEvent},
         {"empty and reverse pages speak without prediction", emptyAndReversePagesSpeakWithoutPredictions},
         {"page speech failure preserves native fallback", pageSpeechFailurePreservesNativeFallback},
@@ -2740,6 +2910,7 @@ int main() {
         {"quick Home return without node query follows speech policy", quickReturnHomeWithoutNodeQueryFollowsSpeechPolicy},
         {"announcement fallback survives controller replacement", announcementFallbackFlushesAfterControllerRecovery},
         {"surface transition speech only supplements older Home", surfaceAnnouncementsOnlySupplementOlderHome},
+        {"recent removal speech requires an observed dismissal", recentRemovalNeedsObservedDismissal},
         {"real focus clears old empty-cell target", realFocusReplacesVirtualDoubleTapTarget},
         {"empty cell IDs survive occupancy changes", gridRefreshKeepsCellIdentityAndFocus},
         {"same-page refresh preserves empty-cell focus", samePageRefreshPreservesDoubleTapTarget},
