@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify offline 7748/8565/8584/8593/9239/803311 launcher contracts and optional 7748 semantics ABI.
+"""Verify offline 7748/8565/8584/8593/9239/9259/803311 launcher contracts and optional 7748 semantics ABI.
 
 Uses only Python's standard library and a caller-selected llvm-nm executable.
 This never loads the shared library, talks to a device, or infers a new runtime profile.
@@ -333,6 +333,20 @@ BASELINES = {
              "focus": 0x79c418, "key": 0x9b19a0, "key_caller": 0x78730c,
              "key_caller_v2": 0x787c48, "back": 0x74bb8c, "back_call": 0x72a388,
              "redirect": 0x6d5548, "back_motion": 0x728c5c, "back_motion_size": 0x2124,
+             "invoke_gate_load": 0x5ac},
+    "9259": {"export": 0x9f7114, "dispatcher": 0x82072c, "move": 840, "batch": 864,
+             "reload": 0x7d50d4, "move_target": 0x8af08c, "batch_target": 0x8d002c,
+             "insert": 836, "insert_target": 0x8a97f4, "delete": 827, "delete_target": 0x8a8df8,
+             "freeform": 1033, "freeform_target": 0x8ad28c, "split": 798, "split_target": 0x8cc2a8,
+             "grid_x": 0x6ed5e4, "grid_y": 0x6ed690,
+             "grid_x_load": 0xb94eb920, "grid_y_load": 0xb94ebd20,
+             "motion": 0xd85564, "motion_caller": 0x787e44, "motion_caller_v2": 0x788218,
+             "motion_v2_call_offset": 0x28,
+             "motion_cancel_symbol": "<app_launcher::recents::gesture::gesture_input_monitor::GestureInputMonitor>::give_up_gesture_for_accessibility",
+             "motion_cancel_clone_offset": 0xe4,
+             "focus": 0x79c608, "key": 0x9b238c, "key_caller": 0x7874fc,
+             "key_caller_v2": 0x787e38, "back": 0x74cac4, "back_call": 0x72a578,
+             "redirect": 0x6d5738, "back_motion": 0x728e4c, "back_motion_size": 0x2124,
              "invoke_gate_load": 0x5ac},
     "803311": {"export": 0xa24d7c, "dispatcher": 0x844a30, "move": 851, "batch": 875,
                "reload": 0x7f7de4, "move_target": 0x8d6624, "batch_target": 0x8f7cc8,
@@ -734,7 +748,7 @@ def verify_semantics_contract(launcher, symbols, engine):
 
 
 def verify_item_decoder(elf, symbols):
-    """Pin the identical 9239/803311 ItemInfo layout independently of BL relocations."""
+    """Pin the shared ItemInfo layout independently of BL relocations."""
     address, size = symbol(symbols, ITEM_DECODE)
     require(size == 0x4c4, "ItemInfo decoder size changed")
     decode_offsets = {
@@ -824,7 +838,7 @@ def verify(sample, llvm_nm, profile, batch_op=None, move_op=None, flutter=None):
     require(elf.words(reload_address, 4) == PROLOGUE, "Reload prologue differs from baseline")
     vector = symbol(symbols, VECTOR_DECODE)
     item = symbol(symbols, ITEM_DECODE)
-    item_layout = verify_item_decoder(elf, symbols) if profile in ("9239", "803311") else None
+    item_layout = verify_item_decoder(elf, symbols) if profile in ("9239", "9259", "803311") else None
     move_calls = direct_calls(elf, symbol(symbols, WIRE_PREFIX + "move_item_in_database_impl"))
     item_call_indices = [index for index, (_, target) in enumerate(move_calls) if target == item[0]]
     require(len(item_call_indices) == 1, "Single-item move must decode exactly one ItemInfo")

@@ -1035,6 +1035,9 @@ LauncherWorkspaceReloadFn resolveWorkspaceReloadForProfile(
         case LauncherAbiProfile::kCurrent9239:
             offset = 0x7d4c68;
             break;
+        case LauncherAbiProfile::kCurrent9259:
+            offset = 0x7d50d4;
+            break;
         case LauncherAbiProfile::kCurrent803311:
             offset = 0x7f7de4;
             break;
@@ -1088,6 +1091,9 @@ void resolveGridCounts(LauncherAbiProfile profile) {
     } else if (profile == LauncherAbiProfile::kCurrent9239) {
         offsetX = 0x6ed3f4;
         offsetY = 0x6ed4a0;
+    } else if (profile == LauncherAbiProfile::kCurrent9259) {
+        offsetX = 0x6ed5e4;
+        offsetY = 0x6ed690;
     } else if (profile == LauncherAbiProfile::kCurrent803311) {
         offsetX = 0x705a54;
         offsetY = 0x705b00;
@@ -1847,6 +1853,7 @@ void ensureDiagnosticsWorker() {
             && profile != LauncherAbiProfile::kCurrent8584
             && profile != LauncherAbiProfile::kCurrent8593
             && profile != LauncherAbiProfile::kCurrent9239
+            && profile != LauncherAbiProfile::kCurrent9259
             && profile != LauncherAbiProfile::kCurrent803311) return;
     void *runtime = g_runtime_shared_address.load(std::memory_order_acquire);
     if (runtime == nullptr || g_original_content_resolver_new == nullptr
@@ -2410,6 +2417,7 @@ const char *launcherAbiProfileName(LauncherAbiProfile profile) {
         case LauncherAbiProfile::kCurrent8584: return "8.01.02.8584";
         case LauncherAbiProfile::kCurrent8593: return "8.01.02.8593";
         case LauncherAbiProfile::kCurrent9239: return "8.01.02.9239";
+        case LauncherAbiProfile::kCurrent9259: return "8.01.02.9259";
         case LauncherAbiProfile::kCurrent803311: return "8.01.03.311";
         case LauncherAbiProfile::kUnknown: return "unknown";
     }
@@ -2753,6 +2761,7 @@ bool liftNeedsNativeBack() {
                     || profile == LauncherAbiProfile::kCurrent8584
                     || profile == LauncherAbiProfile::kCurrent8593
                     || profile == LauncherAbiProfile::kCurrent9239
+                    || profile == LauncherAbiProfile::kCurrent9259
                     || profile == LauncherAbiProfile::kCurrent803311)
             && g_launcher_fingerprint_ready.load(std::memory_order_acquire)
             && g_launcher_system_compatible.load(std::memory_order_acquire)
@@ -5810,6 +5819,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             || profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593
             || profile == LauncherAbiProfile::kCurrent9239
+            || profile == LauncherAbiProfile::kCurrent9259
             || profile == LauncherAbiProfile::kCurrent803311;
     if ((!current && profile != LauncherAbiProfile::kLegacy7748)
             || !g_launcher_fingerprint_ready.load() || !g_launcher_system_compatible.load()
@@ -5861,16 +5871,19 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
         return result == 0 ? backup : nullptr;
     };
     const uintptr_t focusOffset = withDelegate ? 0x7a859c
+            : profile == LauncherAbiProfile::kCurrent9259 ? 0x79c608
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x79c418
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x778420
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x776420 : current ? 0x772360 : 0x757b34;
     const uintptr_t keyOffset = withDelegate ? 0x9df838
+            : profile == LauncherAbiProfile::kCurrent9259 ? 0x9b238c
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x9b19a0
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x980dc0
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x98058c : current ? 0x97a484 : 0x9736ec;
     const uintptr_t backOffset = withDelegate ? 0x7636a4
+            : profile == LauncherAbiProfile::kCurrent9259 ? 0x74cac4
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x74bb8c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x729ed4
             : profile == LauncherAbiProfile::kCurrent8584
@@ -5893,6 +5906,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             backOffset, backCheck, sizeof(inputPrologue),
             reinterpret_cast<void *>(&onLauncherBack), "back gesture"));
     const uintptr_t redirectOffset = withDelegate ? 0x6edadc
+            : profile == LauncherAbiProfile::kCurrent9259 ? 0x6d5738
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x6d5548
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x6b5c10
             : profile == LauncherAbiProfile::kCurrent8584
@@ -5901,6 +5915,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             redirectOffset, redirectPrologue, sizeof(redirectPrologue),
             reinterpret_cast<void *>(&onLauncherRedirect), "back redirect"));
     const uintptr_t backMotionOffset = withDelegate ? 0x742540
+            : profile == LauncherAbiProfile::kCurrent9259 ? 0x728e4c
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x728c5c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x707bc4
             : profile == LauncherAbiProfile::kCurrent8584
@@ -6176,7 +6191,7 @@ bool performDirectRecentAction(int32_t actionId, const AppTarget &target, int32_
     if (taskId < 0) return false;
     const auto profile = g_launcher_profile.load(std::memory_order_acquire);
     if (profile == LauncherAbiProfile::kCurrent8593
-            || profile == LauncherAbiProfile::kCurrent9239
+            || uses9239Operations(profile)
             || profile == LauncherAbiProfile::kCurrent803311) {
         const uint32_t operation = actionId == kRecentSplitAction ? recentSplitOperation(profile)
                 : actionId == kRecentFreeformAction ? recentFreeformOperation(profile) : 0U;
@@ -7129,6 +7144,7 @@ void installSystemSoundHook(LauncherAbiProfile profile) {
             && profile != LauncherAbiProfile::kCurrent8584
             && profile != LauncherAbiProfile::kCurrent8593
             && profile != LauncherAbiProfile::kCurrent9239
+            && profile != LauncherAbiProfile::kCurrent9259
             && profile != LauncherAbiProfile::kCurrent803311)
             || g_api == nullptr || g_api->hook_func == nullptr
             || g_system_sound_hook_attempted.load()) return;
@@ -7670,6 +7686,7 @@ void resolveLauncherApis(void *handle) {
             : profile == LauncherAbiProfile::kCurrent8584 ? 0xd47844
             : profile == LauncherAbiProfile::kCurrent8593 ? 0xd482e0
             : profile == LauncherAbiProfile::kCurrent9239 ? 0xd84c18
+            : profile == LauncherAbiProfile::kCurrent9259 ? 0xd85564
             : profile == LauncherAbiProfile::kCurrent803311 ? 0xdb7310
             : profile == LauncherAbiProfile::kLegacy7748 ? 0xd37904 : 0;
     if (motionOffset != 0 && g_launcher_fingerprint_ready.load()

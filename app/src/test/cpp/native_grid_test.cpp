@@ -1169,6 +1169,7 @@ constexpr std::pair<LauncherAbiProfile, bool> kSurfaceAnnouncementCases[] = {
     {LauncherAbiProfile::kCurrent8584, true},
     {LauncherAbiProfile::kCurrent8593, true},
     {LauncherAbiProfile::kCurrent9239, false},
+    {LauncherAbiProfile::kCurrent9259, false},
     {LauncherAbiProfile::kCurrent803311, false},
     {LauncherAbiProfile::kUnknown, false},
 };
@@ -1748,6 +1749,7 @@ void checkRecentFrbWire(LauncherAbiProfile profile, uint32_t freeformOp, uint32_
 void recentProfilesUseVerifiedFrbWire() {
     checkRecentFrbWire(LauncherAbiProfile::kCurrent8593, 1026, 792);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent9239, 1033, 798);
+    checkRecentFrbWire(LauncherAbiProfile::kCurrent9259, 1033, 798);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent803311, 1054, 809);
 }
 
@@ -1959,6 +1961,7 @@ void currentEmptyPlacementCommitsBeforeVerification() {
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8584);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8593);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent9239);
+    checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent9259);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent803311);
 }
 

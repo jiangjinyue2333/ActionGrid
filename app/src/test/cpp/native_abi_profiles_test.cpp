@@ -51,6 +51,15 @@ static_assert(deleteItemOperation(LauncherAbiProfile::kCurrent9239) == 827U);
 static_assert(supportsFolderTransactions(LauncherAbiProfile::kCurrent9239));
 static_assert(recentFreeformOperation(LauncherAbiProfile::kCurrent9239) == 1033U);
 static_assert(recentSplitOperation(LauncherAbiProfile::kCurrent9239) == 798U);
+constexpr auto launcher9259 = launcherAbiProfileForFingerprint(
+        {0xdf4f541a964839e6ULL, 0xcc68ba6ee00ca80eULL, true});
+static_assert(launcher9259 == LauncherAbiProfile::kCurrent9259);
+static_assert(launcherAbiProfileForFingerprint(
+        {0xdf4f541a964839e6ULL, 0xcc68ba6ee00ca80fULL, true}) == LauncherAbiProfile::kUnknown);
+static_assert(singleMoveOperation(launcher9259) == 840 && batchMoveOperation(launcher9259) == 864);
+static_assert(insertItemOperation(launcher9259) == 836 && deleteItemOperation(launcher9259) == 827);
+static_assert(supportsFolderTransactions(launcher9259) && !needsSurfaceTransitionAnnouncement(launcher9259));
+static_assert(recentFreeformOperation(launcher9259) == 1033 && recentSplitOperation(launcher9259) == 798);
 static_assert(launcherAbiProfileForFingerprint(observed(kCurrent803311LauncherFingerprint))
         == LauncherAbiProfile::kCurrent803311);
 static_assert(launcherAbiProfileForFingerprint({kCurrent803311LauncherFingerprint.first ^ 1,
@@ -88,6 +97,15 @@ constexpr auto currentAidl = observed(kCurrentAidlFingerprint);
 constexpr auto currentUi = observed(kCurrentUiFingerprint);
 constexpr auto system408Private = observed(kSystem408PrivateFingerprint);
 constexpr auto system408Aidl = observed(kSystem408AidlFingerprint);
+constexpr ElfFingerprint system402Private{0xfdec3724a5b7f9d5ULL, 0xa5b845a0ae960840ULL, true};
+constexpr ElfFingerprint system402Aidl{0xdf5bb792ca6058d4ULL, 0xa2ed6905b88822bdULL, true};
+constexpr ElfFingerprint system402Ui{0xe8e43e1723c00c89ULL, 0xf6e0829bf3011c58ULL, true};
+static_assert(launcherMatchesSystemAbi(launcher9259, system402Private, system402Aidl, system402Ui));
+static_assert(!launcherMatchesSystemAbi(LauncherAbiProfile::kCurrent9239, system402Private, system402Aidl, system402Ui));
+static_assert(!launcherMatchesSystemAbi(launcher9259, privateAbi, currentAidl, currentUi));
+static_assert(!knownSystemAbi(privateAbi, system402Aidl, system402Ui));
+static_assert(!knownSystemAbi(system402Private, currentAidl, system402Ui));
+static_assert(!knownSystemAbi(system402Private, system402Aidl, currentUi));
 static_assert(knownSystemAbi(system408Private, system408Aidl, currentUi));
 static_assert(!knownSystemAbi(privateAbi, system408Aidl, currentUi));
 static_assert(!knownSystemAbi(system408Private, currentAidl, currentUi));

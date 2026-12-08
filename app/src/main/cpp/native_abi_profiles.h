@@ -13,6 +13,7 @@ enum class LauncherAbiProfile : uint8_t {
     kCurrent8584,
     kCurrent8593,
     kCurrent9239,
+    kCurrent9259,
     kCurrent803311,
 };
 
@@ -30,6 +31,12 @@ struct KnownFingerprint {
 // PT_NOTE/.comment are excluded. Build IDs and Dart-only updates are not ABI gates.
 constexpr KnownFingerprint kSystemPrivateFingerprint{
         0x5b7a19c56d7704c7ULL, 0xf5c729612d74d0deULL};
+constexpr KnownFingerprint kSystem402PrivateFingerprint{
+        0xfdec3724a5b7f9d5ULL, 0xa5b845a0ae960840ULL};
+constexpr KnownFingerprint kSystem402AidlFingerprint{
+        0xdf5bb792ca6058d4ULL, 0xa2ed6905b88822bdULL};
+constexpr KnownFingerprint kSystem402UiFingerprint{
+        0xe8e43e1723c00c89ULL, 0xf6e0829bf3011c58ULL};
 constexpr KnownFingerprint kSystem408PrivateFingerprint{
         0x1596eb368380005cULL, 0xdf0c6df9f5699a45ULL};
 constexpr KnownFingerprint kSystem408AidlFingerprint{
@@ -60,6 +67,8 @@ constexpr KnownFingerprint kCurrent8593LauncherFingerprint{
         0xcbeed432e2b66754ULL, 0x857131b8c64b7be4ULL};
 constexpr KnownFingerprint kCurrent9239LauncherFingerprint{
         0x19ea17777ae33aeaULL, 0x537555cbb005ab82ULL};
+constexpr KnownFingerprint kCurrent9259LauncherFingerprint{
+        0xdf4f541a964839e6ULL, 0xcc68ba6ee00ca80eULL};
 constexpr KnownFingerprint kCurrent803311LauncherFingerprint{
         0xc78c1baf8f3f8553ULL, 0xa7f731a99d8d7e53ULL};
 
@@ -89,6 +98,9 @@ constexpr LauncherAbiProfile launcherAbiProfileForFingerprint(const ElfFingerpri
     if (fingerprintMatches(launcher, kCurrent9239LauncherFingerprint)) {
         return LauncherAbiProfile::kCurrent9239;
     }
+    if (fingerprintMatches(launcher, kCurrent9259LauncherFingerprint)) {
+        return LauncherAbiProfile::kCurrent9259;
+    }
     if (fingerprintMatches(launcher, kCurrent803311LauncherFingerprint)) {
         return LauncherAbiProfile::kCurrent803311;
     }
@@ -116,6 +128,9 @@ constexpr bool knownSystemAbi(const ElfFingerprint &privateFingerprint,
                     && fingerprintMatches(ui, kLegacyUiFingerprint))
                 || (fingerprintMatches(aidl, kCurrentAidlFingerprint)
                     && fingerprintMatches(ui, kCurrentUiFingerprint))))
+            || (fingerprintMatches(privateFingerprint, kSystem402PrivateFingerprint)
+                    && fingerprintMatches(aidl, kSystem402AidlFingerprint)
+                    && fingerprintMatches(ui, kSystem402UiFingerprint))
             || (fingerprintMatches(privateFingerprint, kSystem408PrivateFingerprint)
                     && fingerprintMatches(aidl, kSystem408AidlFingerprint)
                     && fingerprintMatches(ui, kCurrentUiFingerprint));
@@ -125,6 +140,9 @@ constexpr bool launcherMatchesSystemAbi(LauncherAbiProfile profile,
         const ElfFingerprint &privateFingerprint,
         const ElfFingerprint &aidl, const ElfFingerprint &ui) {
     if (!knownSystemAbi(privateFingerprint, aidl, ui)) return false;
+    if (profile == LauncherAbiProfile::kCurrent9259) {
+        return fingerprintMatches(aidl, kSystem402AidlFingerprint);
+    }
     if (profile == LauncherAbiProfile::kCurrent803311) {
         return fingerprintMatches(aidl, kSystem408AidlFingerprint);
     }
@@ -145,9 +163,13 @@ constexpr bool launcherMatchesSystemAbi(LauncherAbiProfile profile,
     return isLegacyLauncherProfile(profile) && fingerprintMatches(aidl, kLegacyAidlFingerprint);
 }
 
+constexpr bool uses9239Operations(LauncherAbiProfile profile) {
+    return profile == LauncherAbiProfile::kCurrent9239 || profile == LauncherAbiProfile::kCurrent9259;
+}
+
 constexpr uint32_t batchMoveOperation(LauncherAbiProfile profile) {
     if (profile == LauncherAbiProfile::kCurrent803311) return 875U;
-    if (profile == LauncherAbiProfile::kCurrent9239) return 864U;
+    if (uses9239Operations(profile)) return 864U;
     if (profile == LauncherAbiProfile::kLegacy7748) return 855U;
     if (profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593) return 858U;
@@ -158,7 +180,7 @@ constexpr uint32_t batchMoveOperation(LauncherAbiProfile profile) {
 
 constexpr uint32_t singleMoveOperation(LauncherAbiProfile profile) {
     if (profile == LauncherAbiProfile::kCurrent803311) return 851U;
-    if (profile == LauncherAbiProfile::kCurrent9239) return 840U;
+    if (uses9239Operations(profile)) return 840U;
     if (profile == LauncherAbiProfile::kCurrent8565) return 833U;
     if (profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593) return 834U;
@@ -167,7 +189,7 @@ constexpr uint32_t singleMoveOperation(LauncherAbiProfile profile) {
 
 constexpr uint32_t insertItemOperation(LauncherAbiProfile profile) {
     if (profile == LauncherAbiProfile::kCurrent803311) return 847U;
-    if (profile == LauncherAbiProfile::kCurrent9239) return 836U;
+    if (uses9239Operations(profile)) return 836U;
     if (profile == LauncherAbiProfile::kLegacy7748) return 827U;
     if (profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593) return 830U;
@@ -176,7 +198,7 @@ constexpr uint32_t insertItemOperation(LauncherAbiProfile profile) {
 
 constexpr uint32_t deleteItemOperation(LauncherAbiProfile profile) {
     if (profile == LauncherAbiProfile::kCurrent803311) return 838U;
-    if (profile == LauncherAbiProfile::kCurrent9239) return 827U;
+    if (uses9239Operations(profile)) return 827U;
     if (profile == LauncherAbiProfile::kLegacy7748) return 818U;
     if (profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593) return 821U;
@@ -187,19 +209,19 @@ constexpr bool supportsFolderTransactions(LauncherAbiProfile profile) {
     return profile == LauncherAbiProfile::kLegacy7748
             || profile == LauncherAbiProfile::kCurrent8584
             || profile == LauncherAbiProfile::kCurrent8593
-            || profile == LauncherAbiProfile::kCurrent9239
+            || uses9239Operations(profile)
             || profile == LauncherAbiProfile::kCurrent803311;
 }
 
 constexpr uint32_t recentFreeformOperation(LauncherAbiProfile profile) {
     if (profile == LauncherAbiProfile::kCurrent803311) return 1054U;
-    if (profile == LauncherAbiProfile::kCurrent9239) return 1033U;
+    if (uses9239Operations(profile)) return 1033U;
     return profile == LauncherAbiProfile::kCurrent8593 ? 1026U : 0U;
 }
 
 constexpr uint32_t recentSplitOperation(LauncherAbiProfile profile) {
     if (profile == LauncherAbiProfile::kCurrent803311) return 809U;
-    if (profile == LauncherAbiProfile::kCurrent9239) return 798U;
+    if (uses9239Operations(profile)) return 798U;
     return profile == LauncherAbiProfile::kCurrent8593 ? 792U : 0U;
 }
 
