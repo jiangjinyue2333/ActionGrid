@@ -319,7 +319,8 @@ public final class NativeActionsProbe extends Instrumentation {
             String source = appLabel("source", "sourceAlias");
             boolean sourceMatch = (!source.isEmpty() && source.equals(description))
                     || ordinalMatches("sourceIndex", ordinal);
-            if (sourceMatch && sourceBounds.isEmpty()) {
+            // A cross-page source first appears here after placement, at its new bounds.
+            if (!placed && sourceMatch && sourceBounds.isEmpty()) {
                 sourceLabel = source.isEmpty() ? description : source;
                 node.getBoundsInScreen(sourceBounds);
             }

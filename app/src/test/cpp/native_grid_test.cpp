@@ -661,7 +661,7 @@ void liftedSourceCellIsAvailableForDrop() {
 }
 
 void pageAnnouncementUsesTalkBackAnnouncementRecord() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_snapshot.ready = true;
     g_snapshot.pageCounts = {{2, 7}};
     g_page_state_known.store(true);
@@ -804,8 +804,45 @@ void compactPageIndicatorKeepsPageAndSpeechInSync() {
             "compact native page event duplicated the item-count announcement");
 }
 
+void nativePageSpeechPreservesEventsAndPageTracking() {
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent8031029);
+    g_visible_screen.store(0); g_page_state_known.store(true); g_total_pages.store(7);
+    g_snapshot.ready = true; g_snapshot.pageCounts = {{1, 4}, {2, 2}};
+    returnedNode = testNode(30, -1, {0, 600, 400, 650}, "", "第2页共7页");
+    onCreateNode(reinterpret_cast<void *>(1), 30);
+    require(g_visible_screen.load() == 1 && g_native_focus_page_pending.load() == 2 && events.empty(),
+            "Home 1029 page node lost focus tracking or generated module speech");
+
+    TestNode event{};
+    putField(event, kEventTypeOffset, kTypeAnnouncement);
+    putField(event, kEventSourceOffset, kFlutterPageAnnouncementSource);
+    putField(event, kEventWindowOffset, int32_t{8});
+    putString(event, kEventTextOffset, "第3页共7页");
+    static std::vector<void *> forwarded;
+    forwarded.clear();
+    g_original_send_event = +[](void *, void *value) { forwarded.push_back(value); };
+    const auto savedCaps = g_capabilities.fetch_or(CAP_PAGE_SCROLL_EVENT);
+    const auto announcement = event;
+    onSendEvent(reinterpret_cast<void *>(1), event.data());
+    require(g_visible_screen.load() == 2 && event == announcement
+                    && forwarded == std::vector<void *>{event.data()},
+            "Home 1029 announcement was replaced, suppressed or duplicated");
+    g_lifted.store(true);
+    putField(event, kEventTypeOffset, kTypeViewScrolled);
+    putField(event, kEventItemCountOffset, int32_t{7});
+    putField(event, kEventFromIndexOffset, int32_t{3});
+    putField(event, kEventToIndexOffset, int32_t{3});
+    const auto scroll = event;
+    onSendEvent(reinterpret_cast<void *>(1), event.data());
+    require(g_visible_screen.load() == 3 && event == scroll && g_announced_page == -1
+                    && forwarded == std::vector<void *>{event.data(), event.data()},
+            "lifted scroll was intercepted or no longer updated the page");
+    g_capabilities.store(savedCaps);
+    g_lifted.store(false);
+}
+
 void pageIndicatorAnnouncesBeforeDelayedFlutterEvent() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_visible_screen.store(0);
     g_page_state_known.store(true);
     g_total_pages.store(3);
@@ -837,7 +874,7 @@ void pageIndicatorAnnouncesBeforeDelayedFlutterEvent() {
 }
 
 void emptyAndReversePagesSpeakWithoutPredictions() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_visible_screen.store(0); g_page_state_known.store(true); g_total_pages.store(3);
     g_snapshot.ready = true; g_snapshot.pageCounts = {{1, 4}, {2, 2}};
     returnedNode = testNode(30, -1, {0, 600, 400, 650}, "", "第 3 页共 3 页");
@@ -853,7 +890,7 @@ void emptyAndReversePagesSpeakWithoutPredictions() {
 }
 
 void pageSpeechFailurePreservesNativeFallback() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_snapshot.ready = false;
     TestNode delayed{};
     putField(delayed, kEventTypeOffset, kTypeAnnouncement);
@@ -905,7 +942,7 @@ void pageNodeKeepsDefaultDescriptionAndTotalPages() {
 }
 
 void pageSpeechHandlesWorkspaceAnnouncementSources() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_snapshot.ready = true;
     g_snapshot.pageCounts = {{2, 11}};
     g_workspace_window_id.store(8);
@@ -931,7 +968,7 @@ void pageSpeechHandlesWorkspaceAnnouncementSources() {
 }
 
 void pageSpeechInterceptsAnnouncementDuringFocusCallback() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_snapshot.ready = true;
     g_snapshot.pageCounts = {{2, 11}};
     g_page_state_known.store(true);
@@ -953,7 +990,7 @@ void pageSpeechInterceptsAnnouncementDuringFocusCallback() {
 }
 
 void pageSpeechSurvivesNativeWorkspaceSourceRebuild() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     g_snapshot.ready = true;
     g_snapshot.pageCounts = {{2, 11}, {3, 17}};
     g_page_state_known.store(true);
@@ -988,7 +1025,7 @@ void pageSpeechSurvivesNativeWorkspaceSourceRebuild() {
 }
 
 void announcedPageRebuildsAReusedGridHost() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
     prepareGrid();
     g_snapshot.ready = true;
     g_snapshot.pageCounts = {{4, 1}};
@@ -1171,6 +1208,7 @@ constexpr std::pair<LauncherAbiProfile, bool> kSurfaceAnnouncementCases[] = {
     {LauncherAbiProfile::kCurrent9239, false},
     {LauncherAbiProfile::kCurrent9259, false},
     {LauncherAbiProfile::kCurrent803311, false},
+    {LauncherAbiProfile::kCurrent8031029, false},
     {LauncherAbiProfile::kUnknown, false},
 };
 
@@ -1751,6 +1789,7 @@ void recentProfilesUseVerifiedFrbWire() {
     checkRecentFrbWire(LauncherAbiProfile::kCurrent9239, 1033, 798);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent9259, 1033, 798);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent803311, 1054, 809);
+    checkRecentFrbWire(LauncherAbiProfile::kCurrent8031029, 1056, 809);
 }
 
 void emptyMoveRejectsOutOfGridDestination() {
@@ -1963,6 +2002,7 @@ void currentEmptyPlacementCommitsBeforeVerification() {
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent9239);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent9259);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent803311);
+    checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8031029);
 }
 
 void cancelRemovesVirtualGridAndFocus() {
@@ -2735,6 +2775,39 @@ void liftedHotseatItemsSpeakTheirConcretePosition() {
     g_node_set_content_description = nullptr;
 }
 
+void centeredDockKeepsDistinctPositions() {
+    prepareGrid();
+    g_workspace.push_back({20, -1, 1, 2, {12, 600, 1188, 882}, "com.miui.home:id/hotseat", ""});
+    for (int i = 0; i < 3; ++i) {
+        const int left = 183 + 282 * i;
+        g_workspace.push_back({21 + i, 20, 1, 2, {left, 572, left + 270, 854},
+                "com.miui.home:id/icon_icon", "应用"});
+    }
+    rebuildSlots();
+    for (int i = 0; i < 3; ++i) {
+        Slot cell{};
+        require(hotseatCellForNodeLocked(g_workspace[g_workspace.size() - 3 + i], cell)
+                        && cell.column == i && gridNodeAtCellLocked(0, i, true) == 21 + i,
+                "centered dock labels and traversal disagree");
+    }
+}
+
+void clippedNeighborCannotOwnGrid() {
+    prepareGrid();
+    g_workspace.insert(g_workspace.begin(), {
+            {1, -1, 1, 2, {0, 0, 400, 650}, "com.miui.home:id/workspace", ""},
+            {8, 1, 1, 2, {0, 0, 36, 600}, "com.miui.home:id/screen_content", ""},
+            {9, 8, 1, 2, {0, 100, 0, 200}, "com.miui.home:id/icon_icon", "旧页"}});
+    g_workspace[3].bounds.left = 36;
+    require(!desktopPage(g_workspace), "a partially visible page became the grid");
+    g_workspace[1].bounds.right = 0;
+    g_workspace[3].bounds.left = 0;
+    rebuildSlots();
+    require(findCurrentDropParentNode() == 10 && g_grid_cells.back().bounds.right == 400
+                    && isVirtualNode(virtualNodeAt(50, 150)),
+            "the clipped previous page captured the new page's virtual cells");
+}
+
 void nestedIconsAndEmptyCellsShareOneParent() {
     prepareGrid();
     g_workspace.push_back({30, 10, 1, 2, {0, 0, 400, 600}, "", ""});
@@ -2877,6 +2950,7 @@ int main() {
         {"rebuilt icon IDs stay in the mixed traversal", traversalUsesCurrentRealIconIdentity},
         {"QQ - empty column - WeChat traversal in both directions", mixedGridOverridesNativeIconOnlyTraversal},
         {"compact page labels keep page state and speech in sync", compactPageIndicatorKeepsPageAndSpeechInSync},
+        {"Home 1029 passes native page events unchanged", nativePageSpeechPreservesEventsAndPageTracking},
         {"confirmed page speaks before delayed Flutter event without duplicates", pageIndicatorAnnouncesBeforeDelayedFlutterEvent},
         {"empty and reverse pages speak without prediction", emptyAndReversePagesSpeakWithoutPredictions},
         {"page speech failure preserves native fallback", pageSpeechFailurePreservesNativeFallback},
@@ -2919,6 +2993,8 @@ int main() {
         {"same-page refresh preserves empty-cell focus", samePageRefreshPreservesDoubleTapTarget},
         {"dock stays outside desktop rows and traversal", dockDoesNotBecomeTheLastDesktopRow},
         {"lifted hotseat items speak their concrete position", liftedHotseatItemsSpeakTheirConcretePosition},
+        {"centered dock has distinct positions", centeredDockKeepsDistinctPositions},
+        {"clipped neighbor cannot own the current page grid", clippedNeighborCannotOwnGrid},
         {"nested icons share their parent with empty cells", nestedIconsAndEmptyCellsShareOneParent},
         {"wrapper bounds preserve descendant icon order", wrapperBoundsDoNotMoveTheirIconsAfterEmptyRows},
         {"Home speech waits for native focus completion", homeAnnouncementWaitsForNativeFocusCallback},

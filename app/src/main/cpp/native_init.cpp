@@ -1041,6 +1041,9 @@ LauncherWorkspaceReloadFn resolveWorkspaceReloadForProfile(
         case LauncherAbiProfile::kCurrent803311:
             offset = 0x7f7de4;
             break;
+        case LauncherAbiProfile::kCurrent8031029:
+            offset = 0x820438;
+            break;
         case LauncherAbiProfile::kUnknown:
             return nullptr;
     }
@@ -1097,6 +1100,9 @@ void resolveGridCounts(LauncherAbiProfile profile) {
     } else if (profile == LauncherAbiProfile::kCurrent803311) {
         offsetX = 0x705a54;
         offsetY = 0x705b00;
+    } else if (profile == LauncherAbiProfile::kCurrent8031029) {
+        offsetX = 0x729510;
+        offsetY = 0x7295bc;
     } else if (profile == LauncherAbiProfile::kLegacy7748) {
         offsetX = 0x6c5a74;
         offsetY = 0x6c5b20;
@@ -1854,7 +1860,7 @@ void ensureDiagnosticsWorker() {
             && profile != LauncherAbiProfile::kCurrent8593
             && profile != LauncherAbiProfile::kCurrent9239
             && profile != LauncherAbiProfile::kCurrent9259
-            && profile != LauncherAbiProfile::kCurrent803311) return;
+            && !isLauncher803(profile)) return;
     void *runtime = g_runtime_shared_address.load(std::memory_order_acquire);
     if (runtime == nullptr || g_original_content_resolver_new == nullptr
             || g_content_resolver_delete == nullptr || g_content_resolver_call == nullptr
@@ -2419,6 +2425,7 @@ const char *launcherAbiProfileName(LauncherAbiProfile profile) {
         case LauncherAbiProfile::kCurrent9239: return "8.01.02.9239";
         case LauncherAbiProfile::kCurrent9259: return "8.01.02.9259";
         case LauncherAbiProfile::kCurrent803311: return "8.01.03.311";
+        case LauncherAbiProfile::kCurrent8031029: return "8.01.03.1029";
         case LauncherAbiProfile::kUnknown: return "unknown";
     }
     return "unknown";
@@ -2762,7 +2769,7 @@ bool liftNeedsNativeBack() {
                     || profile == LauncherAbiProfile::kCurrent8593
                     || profile == LauncherAbiProfile::kCurrent9239
                     || profile == LauncherAbiProfile::kCurrent9259
-                    || profile == LauncherAbiProfile::kCurrent803311)
+                    || isLauncher803(profile))
             && g_launcher_fingerprint_ready.load(std::memory_order_acquire)
             && g_launcher_system_compatible.load(std::memory_order_acquire)
             && g_original_back_motion != nullptr && g_original_launcher_back != nullptr
@@ -3482,6 +3489,25 @@ bool isLiftedSourceId(int32_t id) {
             [id](const auto &source) { return source.id == id; });
 }
 
+// During a swipe Home 1029 exposes both pages, with the outgoing page first.
+// Never cache a clipped strip as the new grid or attach its virtual children there.
+const ObservedNode *desktopPage(const std::vector<ObservedNode> &nodes, bool allowWorkspace = true) {
+    const auto workspace = std::find_if(nodes.begin(), nodes.end(), [](const auto &node) {
+        return node.resource == "com.miui.home:id/workspace" && node.bounds.width() > 0;
+    });
+    bool hasPage = false;
+    for (const auto &node : nodes) {
+        if (node.resource != "com.miui.home:id/screen_content") continue;
+        hasPage = true;
+        if (node.bounds.width() <= 0 || node.bounds.height() <= 0) continue;
+        if (workspace == nodes.end() || (node.host == workspace->host && node.window == workspace->window
+                && std::abs(node.bounds.left - workspace->bounds.left) <= 2
+                && std::abs(node.bounds.right - workspace->bounds.right) <= 2)) return &node;
+    }
+    // Home 7748 sometimes provides only the workspace.
+    return allowWorkspace && !hasPage && workspace != nodes.end() ? &*workspace : nullptr;
+}
+
 int32_t findCurrentDropParentNode() {
     if (g_lifted_folder_container.load() > 0
             && g_folder_lift_in_folder.load(std::memory_order_acquire)) {
@@ -3489,28 +3515,26 @@ int32_t findCurrentDropParentNode() {
             if (node.resource == "com.miui.home:id/folder_grid_view") return node.id;
         }
     }
-    for (const char *resource : {"com.miui.home:id/screen_content",
-            "com.miui.home:id/workspace", "com.miui.home:id/hotseat"}) {
-        for (const auto &node : g_workspace) {
-            if (node.resource != resource) continue;
-            int32_t parent = -1;
-            for (const auto &icon : g_workspace) {
-                if (!icon.icon() || hotseatNodeLocked(icon) || liftedSourceNodeLocked(icon)
-                        || !descendsFromLocked(icon, node.id)) continue;
-                if (parent < 0) parent = icon.parent;
-                while (parent != node.id && !descendsFromLocked(icon, parent)) {
-                    auto found = std::find_if(g_workspace.begin(), g_workspace.end(), [&](const auto &entry) {
-                        return entry.id == parent && entry.host == node.host;
-                    });
-                    if (found == g_workspace.end() || found->parent < 0 || found->parent == parent) {
-                        parent = node.id;
-                        break;
-                    }
-                    parent = found->parent;
+    const auto *page = desktopPage(g_workspace);
+    for (const auto &node : g_workspace) {
+        if (page ? &node != page : node.resource != "com.miui.home:id/hotseat") continue;
+        int32_t parent = -1;
+        for (const auto &icon : g_workspace) {
+            if (!icon.icon() || hotseatNodeLocked(icon) || liftedSourceNodeLocked(icon)
+                    || !descendsFromLocked(icon, node.id)) continue;
+            if (parent < 0) parent = icon.parent;
+            while (parent != node.id && !descendsFromLocked(icon, parent)) {
+                auto found = std::find_if(g_workspace.begin(), g_workspace.end(), [&](const auto &entry) {
+                    return entry.id == parent && entry.host == node.host;
+                });
+                if (found == g_workspace.end() || found->parent < 0 || found->parent == parent) {
+                    parent = node.id;
+                    break;
                 }
+                parent = found->parent;
             }
-            return parent < 0 ? node.id : parent;
         }
+        return parent < 0 ? node.id : parent;
     }
     return g_source.id;
 }
@@ -3580,12 +3604,17 @@ void buildHotseatSlots(std::vector<Slot> &cells, std::vector<Slot> &empty) {
     }
     columns = std::clamp(columns, 1, kDesktopVirtualNodeCount);
     const int32_t width = hotseat->bounds.width();
+    // Home centers three remaining icons in a four-slot dock. Equal quarters
+    // would map the middle and last icon to the same traversal position.
+    const bool centered = columns > 1 && static_cast<int32_t>(icons.size()) == columns - 1
+            && icons.front()->bounds.centerX() >= hotseat->bounds.left + width / columns
+            && icons.back()->bounds.centerX() < hotseat->bounds.right - width / columns;
+    auto edge = [&](int32_t index) {
+        if (centered && index > 0 && index < columns) return icons[index - 1]->bounds.right;
+        return hotseat->bounds.left + width * index / columns;
+    };
     for (int32_t column = 0; column < columns; ++column) {
-        Bounds cell{
-                hotseat->bounds.left + width * column / columns,
-                hotseat->bounds.top,
-                hotseat->bounds.left + width * (column + 1) / columns,
-                hotseat->bounds.bottom};
+        Bounds cell{edge(column), hotseat->bounds.top, edge(column + 1), hotseat->bounds.bottom};
         Slot slot{cell, 0, column, true};
         cells.push_back(slot);
         bool occupied = false;
@@ -3617,33 +3646,19 @@ void rebuildSlots() {
     const int32_t screen = g_visible_screen.load(std::memory_order_acquire);
     const int32_t previousScreen = g_grid_screen;
     const bool previousGridUsable = previousScreen == screen && !g_grid_cells.empty();
-    Bounds page{};
-    bool pageFound = false;
+    const auto *host = desktopPage(g_workspace);
+    Bounds page = host ? host->bounds : Bounds{};
     auto usable = [](const Bounds &bounds) {
         return bounds.left >= 0 && bounds.top >= 0
                 && bounds.width() > 0 && bounds.height() > 0;
     };
-    // screen_content is the exact desktop host on most builds.  7748 can
-    // expose only workspace while a page is being rebuilt, so use it as a
-    // verified host fallback and clip the hotseat below it.
-    for (const char *resource : {"com.miui.home:id/screen_content",
-            "com.miui.home:id/workspace"}) {
-        for (const auto &node : g_workspace) {
-            if (node.resource == resource && usable(node.bounds)) {
-                page = node.bounds;
-                pageFound = true;
-                break;
-            }
-        }
-        if (pageFound) break;
-    }
     for (const auto &node : g_workspace) {
         if (node.resource == "com.miui.home:id/hotseat" && usable(node.bounds)
                 && node.bounds.top > page.top && node.bounds.top < page.bottom) {
             page.bottom = std::min(page.bottom, node.bounds.top);
         }
     }
-    if (!pageFound || !usable(page)) {
+    if (!usable(page)) {
         nativeLog(ANDROID_LOG_WARN, "ActionGridNative",
                 "grid unavailable: page bounds=%d,%d,%d,%d nodes=%zu screen=%d",
                 page.left, page.top, page.right, page.bottom, g_workspace.size(), screen);
@@ -3660,6 +3675,7 @@ void rebuildSlots() {
     std::vector<ObservedNode> icons;
     for (const auto &node : g_workspace) {
         if (node.icon() && !hotseatNodeLocked(node) && !liftedSourceNodeLocked(node)
+                && node.bounds.width() > 0 && node.bounds.height() > 0
                 && node.bounds.centerX() >= page.left
                 && node.bounds.centerX() < page.right && node.bounds.centerY() >= page.top
                 && node.bounds.centerY() < page.bottom) icons.push_back(node);
@@ -3842,7 +3858,7 @@ void refreshLiftSessionForPage(void *provider) {
             || g_original_create_node == nullptr) return;
     std::vector<ObservedNode> nodes;
     readTree(provider, -1, nodes);
-    if (nodes.empty()) return;
+    if (nodes.empty() || (!g_folder_lift_in_folder.load() && !desktopPage(nodes))) return;
     const size_t nodeCount = nodes.size();
     int32_t oldParent = -1;
     int32_t newParent = -1;
@@ -3914,6 +3930,8 @@ void scheduleLiftSessionRefresh(bool lifted) {
 }
 
 bool announceConfirmedPage(int32_t page, const AccessibilityEventSource &source) {
+    // False keeps the original event intact after updating page, grid and focus state.
+    if (!needsPageAnnouncement(g_launcher_profile.load(std::memory_order_acquire))) return false;
     const int32_t surfaceValue = g_surface_state.load(std::memory_order_acquire);
     if (surfaceValue != static_cast<int32_t>(SurfaceState::kWorkspace)
             && !g_page_state_known.load(std::memory_order_acquire)) return false;
@@ -4372,7 +4390,8 @@ uint64_t packBounds(int32_t first, int32_t second) {
 
 int32_t gridNodeAtCellLocked(int32_t row, int32_t column, bool hotseat = false) {
     for (const auto &node : g_workspace) {
-        if (!node.icon() || hotseatNodeLocked(node) != hotseat || liftedSourceNodeLocked(node)) continue;
+        if (!node.icon() || node.bounds.width() <= 0 || node.bounds.height() <= 0
+                || hotseatNodeLocked(node) != hotseat || liftedSourceNodeLocked(node)) continue;
         const auto &cells = hotseat ? g_hotseat_cells : g_grid_cells;
         for (const auto &cell : cells) {
             if (cell.row != row || cell.column != column) continue;
@@ -4754,13 +4773,7 @@ bool beginFolderRefresh() {
 int32_t refreshedDesktopItem(const std::vector<ObservedNode> &nodes,
         const FavoritePlacement &item, const std::string &label) {
     if (item.container != kDesktopContainer || item.cellX < 0 || item.cellY < 0) return -1;
-    const ObservedNode *workspace = nullptr;
-    for (const char *resource : {"com.miui.home:id/screen_content", "com.miui.home:id/workspace"}) {
-        const auto found = std::find_if(nodes.begin(), nodes.end(), [&](const auto &node) {
-            return node.resource == resource && node.bounds.width() > 0 && node.bounds.height() > 0;
-        });
-        if (found != nodes.end()) { workspace = &*found; break; }
-    }
+    const auto *workspace = desktopPage(nodes);
     if (workspace == nullptr) return -1;
     int32_t page = -1;
     for (const auto &node : nodes) {
@@ -5003,8 +5016,9 @@ NodeResult onCreateNode(void *provider, int32_t nodeId) {
             std::lock_guard lock(g_session_mutex);
             knownPage = g_grid_screen == g_visible_screen.load(std::memory_order_acquire)
                     && std::any_of(g_workspace.begin(), g_workspace.end(), [&](const auto &item) {
-                return item.id == nodeId && (item.resource == "com.miui.home:id/screen_content"
-                        || item.resource == "com.miui.home:id/workspace");
+                return item.id == nodeId && (item.resource == "com.miui.home:id/workspace"
+                        || (item.resource == "com.miui.home:id/screen_content"
+                            && item.bounds.width() == nodeField<Bounds>(result.node, kNodeBoundsOffset).width()));
             });
         }
         const std::string resource = nodeString(result.node, 0x1b8);
@@ -5027,6 +5041,8 @@ NodeResult onCreateNode(void *provider, int32_t nodeId) {
         // to the matching real parent node.
         const std::string resource = nodeString(result.node, 0x1b8);
         const bool desktopParent = nodeId == g_drop_parent_node_id.load(std::memory_order_acquire)
+                && (resource != "com.miui.home:id/screen_content"
+                        || nodeField<Bounds>(result.node, kNodeBoundsOffset).width() > 0)
                 && resource != "com.miui.home:id/hotseat"
                 && resource != "com.miui.home:id/folder_grid_view";
         const bool hotseatParent = nodeId == g_hotseat_parent_node_id.load(std::memory_order_acquire)
@@ -5045,7 +5061,9 @@ NodeResult onCreateNode(void *provider, int32_t nodeId) {
             {
                 std::lock_guard lock(g_session_mutex);
                 for (const auto &slot : g_slots) {
-                    if (slot.hotseat == hotseatParent) slotIds.push_back(virtualIdForSlot(slot));
+                    if (slot.hotseat == hotseatParent && (slot.hotseat || g_grid_screen == g_visible_screen.load())) {
+                        slotIds.push_back(virtualIdForSlot(slot));
+                    }
                 }
             }
             for (int32_t id : slotIds) {
@@ -5766,7 +5784,7 @@ bool onLauncherKey(void *scene, void *event) {
 }
 
 bool onLauncherKeyWithDelegate(void *scene, void *delegate, void *event) {
-    // 803311 passes UiDelegate in x1 and the event in x2; preserve both on every forward path.
+    // Forward x1 unchanged. Home 1029 already dereferences the delegate in its caller.
     return handleLauncherKey(event, [=] {
         return g_original_launcher_key_with_delegate != nullptr
                 && g_original_launcher_key_with_delegate(scene, delegate, event);
@@ -5820,7 +5838,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             || profile == LauncherAbiProfile::kCurrent8593
             || profile == LauncherAbiProfile::kCurrent9239
             || profile == LauncherAbiProfile::kCurrent9259
-            || profile == LauncherAbiProfile::kCurrent803311;
+            || isLauncher803(profile);
     if ((!current && profile != LauncherAbiProfile::kLegacy7748)
             || !g_launcher_fingerprint_ready.load() || !g_launcher_system_compatible.load()
             || g_api == nullptr || g_api->hook_func == nullptr) {
@@ -5854,9 +5872,13 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
             0xa90c67faU, 0xa90d5ff8U, 0xa90e57f6U, 0xa90f4ff4U, 0x910283fdU};
     constexpr uint32_t backMotion803311Prologue[] = {0xfc160feeU, 0x6d0133edU, 0x6d022bebU,
             0x6d0323e9U, 0xa9047bfdU, 0xa9056ffcU, 0xa90667faU, 0xa9075ff8U};
-    const bool withDelegate = profile == LauncherAbiProfile::kCurrent803311;
+    constexpr uint32_t key8031029Prologue[] = {0xd10443ffU, 0xa90d7bfdU, 0xa90e5ffcU,
+            0xa90f57f6U, 0xa9104ff4U, 0x910343fdU, 0xf9404408U, 0xaa0203f3U};
+    const bool home1029 = profile == LauncherAbiProfile::kCurrent8031029;
+    const bool withDelegate = isLauncher803(profile);
     const uint32_t *focusCheck = withDelegate ? focus803311Prologue : focusPrologue;
-    const uint32_t *keyCheck = withDelegate ? key803311Prologue : inputPrologue;
+    const uint32_t *keyCheck = home1029 ? key8031029Prologue
+            : withDelegate ? key803311Prologue : inputPrologue;
     const uint32_t *backCheck = withDelegate ? back803311Prologue : inputPrologue;
     auto install = [&](uintptr_t offset, const uint32_t *prologue, size_t size,
             void *replacement, const char *name) -> void * {
@@ -5870,19 +5892,19 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
                 "Launcher %s hook result=%d", name, result);
         return result == 0 ? backup : nullptr;
     };
-    const uintptr_t focusOffset = withDelegate ? 0x7a859c
+    const uintptr_t focusOffset = home1029 ? 0x7e5e14 : withDelegate ? 0x7a859c
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x79c608
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x79c418
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x778420
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x776420 : current ? 0x772360 : 0x757b34;
-    const uintptr_t keyOffset = withDelegate ? 0x9df838
+    const uintptr_t keyOffset = home1029 ? 0xa15f68 : withDelegate ? 0x9df838
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x9b238c
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x9b19a0
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x980dc0
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x98058c : current ? 0x97a484 : 0x9736ec;
-    const uintptr_t backOffset = withDelegate ? 0x7636a4
+    const uintptr_t backOffset = home1029 ? 0x78ad28 : withDelegate ? 0x7636a4
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x74cac4
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x74bb8c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x729ed4
@@ -5905,7 +5927,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
     g_original_launcher_back = reinterpret_cast<LauncherBackFn>(install(
             backOffset, backCheck, sizeof(inputPrologue),
             reinterpret_cast<void *>(&onLauncherBack), "back gesture"));
-    const uintptr_t redirectOffset = withDelegate ? 0x6edadc
+    const uintptr_t redirectOffset = home1029 ? 0x7111dc : withDelegate ? 0x6edadc
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x6d5738
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x6d5548
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x6b5c10
@@ -5914,7 +5936,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
     g_original_launcher_redirect = reinterpret_cast<LauncherRedirectFn>(install(
             redirectOffset, redirectPrologue, sizeof(redirectPrologue),
             reinterpret_cast<void *>(&onLauncherRedirect), "back redirect"));
-    const uintptr_t backMotionOffset = withDelegate ? 0x742540
+    const uintptr_t backMotionOffset = home1029 ? 0x7697c8 : withDelegate ? 0x742540
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x728e4c
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x728c5c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x707bc4
@@ -6192,7 +6214,7 @@ bool performDirectRecentAction(int32_t actionId, const AppTarget &target, int32_
     const auto profile = g_launcher_profile.load(std::memory_order_acquire);
     if (profile == LauncherAbiProfile::kCurrent8593
             || uses9239Operations(profile)
-            || profile == LauncherAbiProfile::kCurrent803311) {
+            || isLauncher803(profile)) {
         const uint32_t operation = actionId == kRecentSplitAction ? recentSplitOperation(profile)
                 : actionId == kRecentFreeformAction ? recentFreeformOperation(profile) : 0U;
         if (operation == 0 || !g_launcher_fingerprint_ready.load(std::memory_order_acquire)
@@ -7145,7 +7167,7 @@ void installSystemSoundHook(LauncherAbiProfile profile) {
             && profile != LauncherAbiProfile::kCurrent8593
             && profile != LauncherAbiProfile::kCurrent9239
             && profile != LauncherAbiProfile::kCurrent9259
-            && profile != LauncherAbiProfile::kCurrent803311)
+            && !isLauncher803(profile))
             || g_api == nullptr || g_api->hook_func == nullptr
             || g_system_sound_hook_attempted.load()) return;
     ElfFingerprint fingerprint{};
@@ -7688,6 +7710,8 @@ void resolveLauncherApis(void *handle) {
             : profile == LauncherAbiProfile::kCurrent9239 ? 0xd84c18
             : profile == LauncherAbiProfile::kCurrent9259 ? 0xd85564
             : profile == LauncherAbiProfile::kCurrent803311 ? 0xdb7310
+            // 1029 no longer shares its motion entry with SafeLauncherUi.
+            : profile == LauncherAbiProfile::kCurrent8031029 ? 0xa167c4
             : profile == LauncherAbiProfile::kLegacy7748 ? 0xd37904 : 0;
     if (motionOffset != 0 && g_launcher_fingerprint_ready.load()
             && !g_launcher_motion_hook_attempted.exchange(true)
@@ -7703,7 +7727,7 @@ void resolveLauncherApis(void *handle) {
                 0xd103c3ffU, 0xa90c7bfdU, 0xf9006bf5U, 0xa90e4ff4U, 0x910303fdU};
         constexpr uint32_t prologue803311[] = {
                 0xd10283ffU, 0xa9077bfdU, 0xf90043f5U, 0xa9094ff4U, 0x9101c3fdU};
-        const uint32_t *check = profile == LauncherAbiProfile::kCurrent803311 ? prologue803311 : prologue;
+        const uint32_t *check = isLauncher803(profile) ? prologue803311 : prologue;
         if (target != nullptr && std::memcmp(target, check, sizeof(prologue)) == 0) {
             void *backup = nullptr;
             int result = g_api->hook_func(target,
@@ -8280,13 +8304,8 @@ bool workspaceIconCoverage(const std::vector<ObservedNode> &nodes,
         return node.resource == "com.miui.home:id/workspace" && node.bounds.width() > 0;
     });
     if (workspace == nodes.end()) return false;
-    const auto page = std::find_if(nodes.begin(), nodes.end(), [&](const auto &node) {
-        return node.resource == "com.miui.home:id/screen_content"
-                && node.host == workspace->host && node.window == workspace->window
-                && std::abs(node.bounds.left - workspace->bounds.left) <= 2
-                && std::abs(node.bounds.right - workspace->bounds.right) <= 2 && node.bounds.height() > 0;
-    });
-    if (page == nodes.end()) return false; // Allow only pixel rounding, not an animating partial page.
+    const auto *page = desktopPage(nodes, false);
+    if (!page) return false;
     coverage = {};
     coverage.host = page->host;
     coverage.window = page->window;
@@ -8372,11 +8391,8 @@ bool repairNativeWorkspaceFocus(void *provider, const std::vector<ObservedNode> 
     if (std::any_of(nodes.begin(), nodes.end(), [](const auto &node) {
         return node.resource == "com.miui.home:id/folder_grid_view";
     })) return false;
-    const auto pageNode = std::find_if(nodes.begin(), nodes.end(), [](const auto &node) {
-        return node.resource == "com.miui.home:id/screen_content"
-                && node.bounds.width() > 0 && node.bounds.height() > 0;
-    });
-    if (pageNode == nodes.end()) return false;
+    const auto *pageNode = desktopPage(nodes, false);
+    if (!pageNode) return false;
 
     NodeResult focused = g_original_find_focus(provider, 2);
     int32_t focusedId = -1;

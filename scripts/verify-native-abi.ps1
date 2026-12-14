@@ -286,13 +286,14 @@ $launcherProfile = switch ($launcherFingerprintKey) {
     '19ea17777ae33aea537555cbb005ab82' { 'current9239' }
     'df4f541a964839e6cc68ba6ee00ca80e' { 'current9259' }
     'c78c1baf8f3f8553a7f731a99d8d7e53' { 'current803311' }
+    '6a48d851705ba14197fb02e131f55179' { 'current8031029' }
     default { throw "桌面 ELF 指纹未验证：$launcherFingerprintKey (Build ID=$dartId)" }
 }
 $compatibleLaunchers = switch ($systemProfile) {
     'legacy' { @('legacy7653', 'legacy7722', 'legacy7748', 'current8584') }
     'current8565' { @('current8565', 'current8584', 'current8593', 'current9239') }
     'houji402' { @('current9259') }
-    'system408' { @('current803311') }
+    'system408' { @('current803311', 'current8031029') }
 }
 if ($launcherProfile -notin $compatibleLaunchers) {
     throw "系统与桌面 ABI profile 不匹配：system=$systemProfile launcher=$launcherProfile"
@@ -330,6 +331,7 @@ $workspaceReloadOffset = switch ($launcherProfile) {
     'current9239' { [UInt64] 0x7d4c68 }
     'current9259' { [UInt64] 0x7d50d4 }
     'current803311' { [UInt64] 0x7f7de4 }
+    'current8031029' { [UInt64] 0x820438 }
     default { throw "没有 workspace reload profile：$launcherProfile" }
 }
 Verify-WorkspaceReloadPrologue $launcherPath $objdump $workspaceReloadOffset
@@ -423,6 +425,7 @@ foreach ($fingerprint in @(
     '1596eb368380005c', 'df0c6df9f5699a45'
     'c984eb488e22d70d', 'c8f9b74623951a78'
     'c78c1baf8f3f8553', 'a7f731a99d8d7e53'
+    '6a48d851705ba141', '97fb02e131f55179'
 )) {
     if ($nativeSource -notmatch [regex]::Escape($fingerprint)) {
         throw "native_init.cpp 缺少已验证 ELF 指纹：$fingerprint"
@@ -438,7 +441,7 @@ foreach ($op in @(
         throw "缺少 HyperOS4 FRB 内部模型操作：$op"
     }
 }
-foreach ($offset in @('0x7a1660', '0x7a2008', '0x7a35a4', '0x7aa050', '0x7ae2a8', '0x7b02a0', '0x7d4c68', '0x7d50d4', '0x7f7de4')) {
+foreach ($offset in @('0x7a1660', '0x7a2008', '0x7a35a4', '0x7aa050', '0x7ae2a8', '0x7b02a0', '0x7d4c68', '0x7d50d4', '0x7f7de4', '0x820438')) {
     if ($nativeSource -notmatch [regex]::Escape($offset)) {
         throw "native_init.cpp 缺少 workspace reload profile 偏移：$offset"
     }
