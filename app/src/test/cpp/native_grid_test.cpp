@@ -536,7 +536,7 @@ struct AccessibilityCapture {
 };
 
 void iconClickUsesSystemSoundWithoutDuplicatingHome() {
-    AccessibilityCapture capture;
+    AccessibilityCapture capture(LauncherAbiProfile::kCurrent8031029);
     const bool previousCompatibility = g_launcher_system_compatible.load();
     g_launcher_system_compatible.store(true);
     returnedNode = testNode(11, 10, {0, 0, 100, 100}, "com.miui.home:id/icon_icon", "QQ");
@@ -562,6 +562,22 @@ void iconClickUsesSystemSoundWithoutDuplicatingHome() {
     g_launcher_system_compatible.store(false);
     onPerformAction(reinterpret_cast<void *>(1), 11, 16, nullptr);
     require(sounds.size() == 2, "unverified system ABI played a click sound");
+    g_launcher_system_compatible.store(true);
+    g_launcher_profile.store(LauncherAbiProfile::kCurrent8031383);
+    for (const char *resource : {"com.miui.home:id/icon_icon", "com.miui.home:id/folder"}) {
+        returnedNode = testNode(11, 10, {0, 0, 100, 100}, resource, "测试");
+        events.clear();
+        require(onPerformAction(reinterpret_cast<void *>(1), 11, 16, nullptr)
+                        && events.size() == 1 && events.front().type == kTypeViewClicked
+                        && events.front().node == 11 && sounds.size() == 2,
+                "Home 1383 click lost its accessibility event or triggered fallback sound");
+    }
+    g_original_perform_action = +[](void *, int32_t, int32_t, void *) {
+        onSystemSound(0, 1);
+        return true;
+    };
+    require(onPerformAction(reinterpret_cast<void *>(1), 11, 16, nullptr) && sounds.size() == 3,
+            "Home 1383 native sound was blocked or duplicated");
     g_original_system_sound = nullptr;
     g_launcher_system_compatible.store(previousCompatibility);
 }
@@ -804,14 +820,14 @@ void compactPageIndicatorKeepsPageAndSpeechInSync() {
             "compact native page event duplicated the item-count announcement");
 }
 
-void nativePageSpeechPreservesEventsAndPageTracking() {
-    AccessibilityCapture capture(LauncherAbiProfile::kCurrent8031029);
+void checkNativePageSpeech(LauncherAbiProfile profile) {
+    AccessibilityCapture capture(profile);
     g_visible_screen.store(0); g_page_state_known.store(true); g_total_pages.store(7);
     g_snapshot.ready = true; g_snapshot.pageCounts = {{1, 4}, {2, 2}};
     returnedNode = testNode(30, -1, {0, 600, 400, 650}, "", "第2页共7页");
     onCreateNode(reinterpret_cast<void *>(1), 30);
     require(g_visible_screen.load() == 1 && g_native_focus_page_pending.load() == 2 && events.empty(),
-            "Home 1029 page node lost focus tracking or generated module speech");
+            "native page node lost focus tracking or generated module speech");
 
     TestNode event{};
     putField(event, kEventTypeOffset, kTypeAnnouncement);
@@ -826,7 +842,7 @@ void nativePageSpeechPreservesEventsAndPageTracking() {
     onSendEvent(reinterpret_cast<void *>(1), event.data());
     require(g_visible_screen.load() == 2 && event == announcement
                     && forwarded == std::vector<void *>{event.data()},
-            "Home 1029 announcement was replaced, suppressed or duplicated");
+            "native announcement was replaced, suppressed or duplicated");
     g_lifted.store(true);
     putField(event, kEventTypeOffset, kTypeViewScrolled);
     putField(event, kEventItemCountOffset, int32_t{7});
@@ -839,6 +855,11 @@ void nativePageSpeechPreservesEventsAndPageTracking() {
             "lifted scroll was intercepted or no longer updated the page");
     g_capabilities.store(savedCaps);
     g_lifted.store(false);
+}
+
+void nativePageSpeechPreservesEventsAndPageTracking() {
+    checkNativePageSpeech(LauncherAbiProfile::kCurrent8031029);
+    checkNativePageSpeech(LauncherAbiProfile::kCurrent8031383);
 }
 
 void pageIndicatorAnnouncesBeforeDelayedFlutterEvent() {
@@ -1209,6 +1230,7 @@ constexpr std::pair<LauncherAbiProfile, bool> kSurfaceAnnouncementCases[] = {
     {LauncherAbiProfile::kCurrent9259, false},
     {LauncherAbiProfile::kCurrent803311, false},
     {LauncherAbiProfile::kCurrent8031029, false},
+    {LauncherAbiProfile::kCurrent8031383, false},
     {LauncherAbiProfile::kUnknown, false},
 };
 
@@ -1790,6 +1812,7 @@ void recentProfilesUseVerifiedFrbWire() {
     checkRecentFrbWire(LauncherAbiProfile::kCurrent9259, 1033, 798);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent803311, 1054, 809);
     checkRecentFrbWire(LauncherAbiProfile::kCurrent8031029, 1056, 809);
+    checkRecentFrbWire(LauncherAbiProfile::kCurrent8031383, 1080, 829);
 }
 
 void emptyMoveRejectsOutOfGridDestination() {
@@ -1894,7 +1917,7 @@ void occupiedPlacementMovesDisplacedIconsInNativeBatch() {
 }
 
 void checkPlacementAfterReload(bool positionChanged, bool nodesArriveDuringDispatch = false,
-        LauncherAbiProfile profile = LauncherAbiProfile::kLegacy7748) {
+        LauncherAbiProfile profile = LauncherAbiProfile::kLegacy7748, bool staleFirstQuery = false) {
     AccessibilityCapture capture;
     prepareGrid();
     const bool workerWasStarted = g_snapshot_worker_started.exchange(true);
@@ -1958,19 +1981,40 @@ void checkPlacementAfterReload(bool positionChanged, bool nodesArriveDuringDispa
     g_sqlite_finalize = +[](Sqlite3Stmt *) { return 0; };
     g_sqlite_close_v2 = +[](Sqlite3 *) { return 0; };
     returnedNode = testNode(91, 10, {100, 0, 200, 100}, "com.miui.home:id/icon_icon", "美团外卖");
+    static bool stale;
+    static int focusCalls;
+    stale = staleFirstQuery;
+    focusCalls = 0;
+    if (staleFirstQuery) {
+        g_original_perform_action = +[](void *, int32_t id, int32_t action, void *) {
+            if (id == 91 && action == kAccessibilityFocusAction) ++focusCalls;
+            return true;
+        };
+    }
     g_original_send_event = nodesArriveDuringDispatch ? +[](void *, void *event) {
         events.push_back(*static_cast<CapturedEvent *>(event));
     } : +[](void *, void *event) {
         const auto &value = *static_cast<CapturedEvent *>(event);
         events.push_back(value);
         // A reader invalidates its cached tree only after content changed.
-        if (value.type == kTypeWindowContentChanged) onCreateNode(reinterpret_cast<void *>(1), 91);
+        if (value.type == kTypeWindowContentChanged) {
+            if (stale) {
+                putField(returnedNode, kNodeBoundsOffset, Bounds{200, 100, 300, 200});
+                onCreateNode(reinterpret_cast<void *>(1), 90);
+                putField(returnedNode, kNodeBoundsOffset, Bounds{100, 0, 200, 100});
+                stale = false;
+            } else {
+                onCreateNode(reinterpret_cast<void *>(1), 91);
+            }
+        }
     };
     require(performNativePlacement(reinterpret_cast<void *>(1), kVirtualNodeBase + 1, 0),
             "empty-cell move was rejected");
     while (g_model_move_running.load()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     require(!current || (committed && !verifiedBeforeCommit),
             "empty-cell verification raced an uncommitted native write");
+    require(!staleFirstQuery || focusCalls == 1,
+            "stale first reader query prevented focus on the newly placed icon");
     const bool announcedSuccess = std::any_of(events.begin(), events.end(), [](const auto &event) {
         return event.text == u"已放置在第3页，第1行，第2列";
     });
@@ -2003,6 +2047,8 @@ void currentEmptyPlacementCommitsBeforeVerification() {
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent9259);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent803311);
     checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8031029);
+    checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8031383);
+    checkPlacementAfterReload(false, false, LauncherAbiProfile::kCurrent8031383, true);
 }
 
 void cancelRemovesVirtualGridAndFocus() {
@@ -2036,6 +2082,22 @@ void setChildren(TestNode &node, const std::vector<int64_t> &children) {
 
 bool acceptFolderFocus = false, cancelDuringFolderFocus = false;
 int folderFocusCalls = 0;
+
+void editOnlyRequestedFolderMenu() {
+    const ObservedNode folder{20, 10, 7, 8, {100, 0, 200, 100},
+            "com.miui.home:id/folder", "文件夹，文件夹"};
+    std::vector<ObservedNode> nodes{folder,
+            {30, 10, 7, 8, {0, 100, 300, 300}, "com.miui.home:id/shortcut_menu", ""},
+            {31, 30, 7, 8, {0, 100, 300, 200}, "com.miui.home:id/item_icon", "打开"},
+            {32, 10, 7, 8, {0, 200, 300, 300}, "com.miui.home:id/item_icon", "编辑"}};
+    require(folderEditMenuItem(nodes, folder) < 0, "edit outside the menu was accepted");
+    nodes.back().parent = 30;
+    require(folderEditMenuItem(nodes, folder) == 32, "folder shortcut menu edit was missed");
+    nodes.front().bounds = {200, 0, 300, 100};
+    require(folderEditMenuItem(nodes, folder) < 0, "accepted a different same-name folder");
+    nodes.erase(nodes.begin());
+    require(folderEditMenuItem(nodes, folder) < 0, "accepted an incomplete popup during animation");
+}
 
 void folderInsertionWaitsForDepartingDesktopIcon() {
     AccessibilityCapture capture(LauncherAbiProfile::kCurrent803311);
@@ -2241,6 +2303,13 @@ void checkDropKeepsTheFavoriteCapturedAtLift(bool folder, bool resourceTitle = f
                 "resource folder used the grid from another page");
         require(!resolveAppTarget(90, "系统工具", target, 4, 2),
                 "resource folder resolved without physical bounds");
+        // The default localized label can be identical for both folders on a page.
+        for (auto &row : g_snapshot.favorites) row.label = "文件夹";
+        require(resolveAppTarget(90, "文件夹，文件夹", target, 4, 2, &bounds)
+                        && target.placement.id == 101,
+                "two default folders with the same label ignored the target cell");
+        require(!resolveAppTarget(90, "文件夹，文件夹", target, 4, 2),
+                "two same-name folders were disambiguated without a target cell");
         auto duplicate = app;
         duplicate.id = duplicate.placement.id = 103;
         g_snapshot.favorites.push_back(duplicate);
@@ -2436,6 +2505,26 @@ void liftingIconUsesLauncherFeedback() {
     require(std::count_if(events.begin(), events.end(), [](const auto &event) {
         return event.type == kTypeAnnouncement && event.text == u"已拖起2个图标";
     }) == 1, "multi-lift must use the launcher's plural drag feedback");
+
+    clearLiftSession();
+    g_launcher_profile.store(LauncherAbiProfile::kCurrent8031383);
+    readerTree.at(11) = testNode(11, 10, {0, 0, 100, 100}, "com.miui.home:id/icon_icon", "QQ，已选择");
+    readerTree.at(12) = testNode(12, 10, {200, 0, 300, 100}, "com.miui.home:id/icon_icon", "微信，已选择");
+    readerTree.emplace(13, testNode(13, 10, {300, 0, 400, 100}, "com.miui.home:id/icon_icon", "设置，未选择"));
+    readerTree.emplace(14, testNode(14, 10, {0, 0, 100, 50}, "com.miui.home:id/finish_container", "完成"));
+    childIds.push_back((int64_t{13} << 32) | 7);
+    setChildren(readerTree.at(-1), childIds);
+    require(onPerformAction(reinterpret_cast<void *>(1), 11, kLiftAction, nullptr)
+            && g_sources.size() == 1, "ordinary icon label caused multi-lift outside edit mode");
+    clearLiftSession();
+    childIds.push_back((int64_t{14} << 32) | 7);
+    setChildren(readerTree.at(-1), childIds);
+    require(onPerformAction(reinterpret_cast<void *>(1), 11, kLiftAction, nullptr)
+            && g_sources.size() == 2 && g_sources[0].label == "QQ" && g_sources[1].label == "微信",
+            "1383 edit mode did not lift exactly the two checked icons");
+    rememberCurrentGridNode(readerTree.at(12).data());
+    require(g_sources[1].label == "微信" && labelMatches("微信，未选择", g_sources[1].label),
+            "a refreshed node put the transient selection suffix back in the drop target");
 }
 
 void liftingIconKeepsNativeEdgeBackAvailable() {
@@ -2792,6 +2881,33 @@ void centeredDockKeepsDistinctPositions() {
     }
 }
 
+void localizedDockFolderKeepsItsFavoriteAcrossGaps() {
+    prepareGrid();
+    g_workspace.push_back({20, -1, 1, 2, {12, 600, 1188, 882}, "com.miui.home:id/hotseat", ""});
+    g_snapshot.ready = true;
+    for (int i = 0; i < 3; ++i) {
+        const int left = 183 + 282 * i;
+        g_workspace.push_back({21 + i, 20, 1, 2, {left, 572, left + 270, 854},
+                i == 2 ? "com.miui.home:id/folder" : "com.miui.home:id/icon_icon", "应用"});
+        SnapshotFavorite entry;
+        entry.id = 101 + i;
+        entry.title = i == 2 ? "com.miui.home:string/new_default_folder_title_tools" : "应用";
+        entry.placement = {entry.id, -101, 0, i == 2 ? 3 : i, 0, 1, 1, i == 2 ? 2 : 0};
+        g_snapshot.favorites.push_back(entry);
+    }
+    rebuildSlots();
+    AppTarget target;
+    const Bounds bounds = g_workspace.back().bounds;
+    require(resolveAppTarget(23, "系统应用，文件夹", target, 3, 2, &bounds)
+                    && target.placement.id == 103 && target.placement.cellX == 3,
+            "centered default folder lost its dock favorite after the third icon moved out");
+    require(!resolveAppTarget(22, "系统应用，文件夹", target, 3, 2, &g_workspace[g_workspace.size() - 2].bounds),
+            "ordinary dock icon was mistaken for a resource folder");
+    g_snapshot.favorites.front().placement.cellX = 3;
+    require(!resolveAppTarget(23, "系统应用，文件夹", target, 3, 2, &bounds),
+            "ambiguous dock column matched a resource folder");
+}
+
 void clippedNeighborCannotOwnGrid() {
     prepareGrid();
     g_workspace.insert(g_workspace.begin(), {
@@ -2909,6 +3025,7 @@ int main() {
     int failures = 0;
     const std::pair<const char *, void (*)()> tests[] = {
         {"input injection decodes native Result<bool>", inputInjectionDecodesNativeResult},
+        {"folder edit selects only the requested folder menu", editOnlyRequestedFolderMenu},
         {"folder insertion waits for the departing desktop icon", folderInsertionWaitsForDepartingDesktopIcon},
         {"folder gesture confirmation matches Home database relations",
                 folderPlacementConfirmationMatchesHomeDatabaseRelations},
@@ -2950,7 +3067,7 @@ int main() {
         {"rebuilt icon IDs stay in the mixed traversal", traversalUsesCurrentRealIconIdentity},
         {"QQ - empty column - WeChat traversal in both directions", mixedGridOverridesNativeIconOnlyTraversal},
         {"compact page labels keep page state and speech in sync", compactPageIndicatorKeepsPageAndSpeechInSync},
-        {"Home 1029 passes native page events unchanged", nativePageSpeechPreservesEventsAndPageTracking},
+        {"Home 1029 and 1383 pass native page events unchanged", nativePageSpeechPreservesEventsAndPageTracking},
         {"confirmed page speaks before delayed Flutter event without duplicates", pageIndicatorAnnouncesBeforeDelayedFlutterEvent},
         {"empty and reverse pages speak without prediction", emptyAndReversePagesSpeakWithoutPredictions},
         {"page speech failure preserves native fallback", pageSpeechFailurePreservesNativeFallback},
@@ -3004,6 +3121,7 @@ int main() {
         {"single app drop preserves captured favorite across snapshot refresh", singleAppDropKeepsTheFavoriteCapturedAtLift},
         {"folder drop preserves captured favorite across pages", folderDropKeepsTheFavoriteAcrossPages},
         {"localized folder favorite matches the physical cell", localizedFolderDropMatchesItsPhysicalCell},
+        {"localized dock folder keeps its favorite across gaps", localizedDockFolderKeepsItsFavoriteAcrossGaps},
         {"source lookup failure is not a full desktop", unresolvedSourceIsNotReportedAsNoSpace},
         {"absent node has no readable payload", absentNativeNodeNeverDereferencesPayload},
         {"diagnostics disable and epoch isolation", diagnosticsBufferRespectsEpochs},

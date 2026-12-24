@@ -111,6 +111,7 @@ constexpr uint32_t CAP_MOVE_PROFILE = 1U << 14;
 
 constexpr int32_t kTypeViewScrolled = 4096;
 constexpr int32_t kTypeViewClicked = 1;
+constexpr int32_t kTypeWindowStateChanged = 32;
 constexpr int32_t kTypeAnnouncement = 16384;
 constexpr int32_t kTypeWindowContentChanged = 2048;
 constexpr int32_t kSqliteRow = 100;
@@ -1044,6 +1045,9 @@ LauncherWorkspaceReloadFn resolveWorkspaceReloadForProfile(
         case LauncherAbiProfile::kCurrent8031029:
             offset = 0x820438;
             break;
+        case LauncherAbiProfile::kCurrent8031383:
+            offset = 0x83a554;
+            break;
         case LauncherAbiProfile::kUnknown:
             return nullptr;
     }
@@ -1103,6 +1107,9 @@ void resolveGridCounts(LauncherAbiProfile profile) {
     } else if (profile == LauncherAbiProfile::kCurrent8031029) {
         offsetX = 0x729510;
         offsetY = 0x7295bc;
+    } else if (profile == LauncherAbiProfile::kCurrent8031383) {
+        offsetX = 0x73f76c;
+        offsetY = 0x73f818;
     } else if (profile == LauncherAbiProfile::kLegacy7748) {
         offsetX = 0x6c5a74;
         offsetY = 0x6c5b20;
@@ -1624,7 +1631,7 @@ void beginPendingPlacement(const std::vector<PendingPlacement> &expected) {
     }
 }
 
-bool waitForPendingPlacementVisibility() {
+bool waitForPendingPlacementVisibility(const AccessibilityEventSource &root) {
     std::unique_lock lock(g_placement_mutex);
     if (std::chrono::steady_clock::now() < g_pending_focus_not_before) {
         g_placement_cv.wait_until(lock, g_pending_focus_not_before,
@@ -1637,12 +1644,23 @@ bool waitForPendingPlacementVisibility() {
             lock.lock();
         }
     }
-    g_placement_cv.wait_for(lock, std::chrono::milliseconds(4'500), [] {
+    const auto ready = [] {
         return g_pending_placements.empty() || ((g_original_perform_action == nullptr
                     || g_pending_placements.front().focusAttempted) && std::all_of(
                 g_pending_placements.begin(), g_pending_placements.end(),
                 [](const auto &pending) { return pending.visible; }));
-    });
+    };
+    // The first reader query can still see the pre-reload tree. Ask for a fresh
+    // query without retaining its provider or replaying the placement.
+    const auto start = std::chrono::steady_clock::now();
+    for (int delay : {300, 900}) {
+        if (g_placement_cv.wait_until(lock, start + std::chrono::milliseconds(delay), ready)
+                || g_launcher_window_focused.load() != 1) break;
+        lock.unlock();
+        sendEvent(root, kTypeWindowContentChanged);
+        lock.lock();
+    }
+    g_placement_cv.wait_until(lock, start + std::chrono::milliseconds(4'500), ready);
     return !g_pending_placements.empty()
             && std::all_of(g_pending_placements.begin(), g_pending_placements.end(),
                     [](const auto &pending) { return pending.visible; });
@@ -2190,21 +2208,39 @@ bool sameApp(const AppTarget &a, const AppTarget &b) {
     return a.package == b.package && a.activity == b.activity && a.user == b.user;
 }
 
-bool folderResourceMatchesCell(const SnapshotFavorite &favorite, int32_t page,
-        const LauncherSnapshot &snapshot, const Bounds *bounds) {
-    const auto &item = favorite.placement;
-    const int32_t screen = databaseScreenForVisiblePage(snapshot, page);
-    if (bounds == nullptr || bounds->width() <= 0 || bounds->height() <= 0
-            || item.itemType != 2 || item.container != kDesktopContainer
-            || screen <= 0 || item.screen != screen
-            || (favorite.title.rfind("com.miui.home:string/", 0) != 0
-                    && favorite.label.rfind("com.miui.home:string/", 0) != 0)) return false;
+bool folderResourceMatchesCell(const FavoritePlacement &item, int32_t nodeId, int32_t page,
+        const LauncherSnapshot &snapshot, const Bounds &bounds) {
+    if (bounds.width() <= 0 || bounds.height() <= 0 || !workspaceContainer(item.container)) return false;
     std::lock_guard lock(g_session_mutex);
-    if (g_grid_screen + 1 != page) return false;
+    if (item.container == -101) {
+        // Home centers the remaining dock icons without closing gaps in database cellX.
+        // Match the folder by its visible rank only when both sides agree.
+        int left = 0, right = 0;
+        bool found = false;
+        for (const auto &node : g_workspace) {
+            if (!node.icon() || !hotseatNodeLocked(node)) continue;
+            if (node.bounds.centerX() < bounds.centerX()) ++left;
+            else if (node.bounds.centerX() > bounds.centerX()) ++right;
+            else if (node.id == nodeId && node.resource == "com.miui.home:id/folder"
+                    && node.bounds.centerY() == bounds.centerY()) found = true;
+            else return false;
+        }
+        if (!found) return false;
+        for (const auto &other : snapshot.favorites) {
+            const auto &p = other.placement;
+            if (p.container != item.container || p.id == item.id) continue;
+            if (p.cellX < item.cellX) --left;
+            else if (p.cellX > item.cellX) --right;
+            else return false;
+        }
+        return left == 0 && right == 0;
+    }
+    const int32_t screen = databaseScreenForVisiblePage(snapshot, page);
+    if (screen <= 0 || item.screen != screen || g_grid_screen + 1 != page) return false;
     for (const auto &cell : g_grid_cells) {
         if (cell.row == item.cellY && cell.column == item.cellX
-                && bounds->centerX() >= cell.bounds.left && bounds->centerX() < cell.bounds.right
-                && bounds->centerY() >= cell.bounds.top && bounds->centerY() < cell.bounds.bottom) {
+                && bounds.centerX() >= cell.bounds.left && bounds.centerX() < cell.bounds.right
+                && bounds.centerY() >= cell.bounds.top && bounds.centerY() < cell.bounds.bottom) {
             return true;
         }
     }
@@ -2233,10 +2269,14 @@ bool resolveAppTarget(int32_t nodeId, const std::string &spoken, AppTarget &out,
     const int32_t preferredScreen = databaseScreenForVisiblePage(snapshot, screenHint);
     for (const SnapshotFavorite &favorite : snapshot.favorites) {
         if (favorite.placement.itemType != itemType) continue;
-        if (!labelMatches(spoken, favorite.title)
-                && !labelMatches(spoken, favorite.label)
-                // Default folders store a resource name instead of the displayed title.
-                && !folderResourceMatchesCell(favorite, screenHint, snapshot, bounds)) continue;
+        // Several default folders can share both the resource name and the spoken label.
+        if (itemType == 2 && bounds != nullptr
+                && (favorite.title.rfind("com.miui.home:string/", 0) == 0
+                    || favorite.label.rfind("com.miui.home:string/", 0) == 0)) {
+            if (!folderResourceMatchesCell(favorite.placement, nodeId, screenHint, snapshot, *bounds)) continue;
+        } else if (!labelMatches(spoken, favorite.title) && !labelMatches(spoken, favorite.label)) {
+            continue;
+        }
         ++matches;
         AppTarget candidate;
         // Placement only needs the favorite row. Some launcher rows (notably
@@ -2426,6 +2466,7 @@ const char *launcherAbiProfileName(LauncherAbiProfile profile) {
         case LauncherAbiProfile::kCurrent9259: return "8.01.02.9259";
         case LauncherAbiProfile::kCurrent803311: return "8.01.03.311";
         case LauncherAbiProfile::kCurrent8031029: return "8.01.03.1029";
+        case LauncherAbiProfile::kCurrent8031383: return "8.01.03.1383";
         case LauncherAbiProfile::kUnknown: return "unknown";
     }
     return "unknown";
@@ -3462,6 +3503,20 @@ void rememberPageSource(void *node) {
     g_page_source_keys.insert(source);
 }
 
+constexpr char kSelectedSuffix[] = "，已选择";
+
+bool selectedByLabel(const std::string &label) {
+    constexpr size_t length = sizeof(kSelectedSuffix) - 1;
+    return g_launcher_profile.load() == LauncherAbiProfile::kCurrent8031383
+            && label.size() > length && label.compare(label.size() - length, length, kSelectedSuffix) == 0;
+}
+
+void readEditSelection(ObservedNode &node) {
+    if (node.resource != "com.miui.home:id/icon_icon" || !selectedByLabel(node.label)) return;
+    node.selected = true;
+    node.label.resize(node.label.size() - (sizeof(kSelectedSuffix) - 1));
+}
+
 bool nodeSelected(const void *node) {
     // AIDL e05f4ad2: set_selected/set_checked share this bitfield with enabled,
     // focusable, etc. Reading the whole byte as a bool misidentifies all icons.
@@ -4433,7 +4488,7 @@ int32_t nextGridNodeLocked(int32_t row, int32_t column, bool hotseat = false) {
 }
 
 void rememberCurrentGridNode(void *node) {
-    const ObservedNode current = describeNode(node);
+    ObservedNode current = describeNode(node);
     if (!current.icon()) return;
     std::lock_guard lock(g_session_mutex);
     for (auto &previous : g_workspace) {
@@ -4444,7 +4499,9 @@ void rememberCurrentGridNode(void *node) {
                 || previous.bounds.centerY() != current.bounds.centerY()) continue;
         if (g_lifted_screen.load() == g_visible_screen.load()) {
             for (auto &source : g_sources) {
-                if (source.id == previous.id) source = current;
+                if (source.id != previous.id) continue;
+                if (source.selected) readEditSelection(current);
+                source = current;
             }
             if (g_source.id == previous.id) g_source = current;
         }
@@ -4838,6 +4895,36 @@ int32_t adjacentFolderSource(const std::vector<ObservedNode> &nodes, const Obser
     return members[sourceIndex]->id;
 }
 
+int32_t folderEditMenuItem(const std::vector<ObservedNode> &nodes, const ObservedNode &folder) {
+    const ObservedNode *menu = nullptr;
+    bool matched = false;
+    for (const auto &node : nodes) {
+        if (node.host != folder.host || node.window != folder.window) continue;
+        if (node.resource == "com.miui.home:id/shortcut_menu") {
+            if (menu != nullptr) return -1;
+            menu = &node;
+        } else if (node.icon()) {
+            // The popup contains a copy of just the long-pressed folder.
+            if (matched || node.resource != folder.resource || node.label != folder.label
+                    || node.bounds.centerX() != folder.bounds.centerX()
+                    || node.bounds.centerY() != folder.bounds.centerY()) return -1;
+            matched = true;
+        }
+    }
+    if (!matched || menu == nullptr) return -1;
+    int32_t edit = -1;
+    bool open = false;
+    for (const auto &node : nodes) {
+        if (node.host != folder.host || node.window != folder.window
+                || node.resource != "com.miui.home:id/item_icon"
+                || !nodeDescendsFrom(nodes, node, menu->id)) continue;
+        if (node.label == "编辑" && edit < 0) edit = node.id;
+        else if (node.label == "打开" && !open) open = true;
+        else return -1;
+    }
+    return open ? edit : -1;
+}
+
 void advanceFolderRefresh(void *provider) {
     if (!folderRefreshPending() || g_folder_refresh_querying.exchange(true)) return;
     {
@@ -4873,6 +4960,10 @@ void advanceFolderRefresh(void *provider) {
             }
             action = g_folder_refresh_stage == 1 ? 16 : kAccessibilityFocusAction;
             nextStage = g_folder_refresh_stage == 1 ? 2 : 3;
+        } else if (g_folder_refresh_stage == 6) {
+            actionNode = folderEditMenuItem(nodes, g_folder_refresh_previous_source);
+            action = 16;
+            nextStage = 3;
         } else if (g_folder_refresh_stage == 2 && grid != nodes.end()) {
             actionNode = adjacentFolderSource(nodes, *grid, g_folder_refresh_source,
                     g_folder_refresh_target, g_folder_refresh_after);
@@ -5200,17 +5291,69 @@ bool injectTouch(int64_t down, int32_t action, float x, float y) {
     return accepted;
 }
 
-bool closeRefreshingFolder(const Bounds &bounds) {
+bool pressDuringFolderRefresh(float x, float y, int durationMs) {
     if (!folderRefreshPending()) return false;
     const int64_t down = uptimeMillis();
-    const float x = static_cast<float>(std::max(1, bounds.left / 2));
-    const float y = static_cast<float>(bounds.centerY());
     if (!injectTouch(down, 0, x, y)) return false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::this_thread::sleep_for(std::chrono::milliseconds(durationMs));
     if (folderRefreshPending() && injectTouch(down, 1, x, y)) return true;
     // Finish an existing pointer stream without clicking the newly focused window.
     injectTouch(down, 3, x, y);
     return false;
+}
+
+bool closeRefreshingFolder(const Bounds &bounds) {
+    return pressDuringFolderRefresh(std::max(1, bounds.left / 2), bounds.centerY(), 50);
+}
+
+// 1383 acknowledges ACTION_LONG_CLICK without showing its folder menu.
+bool openFolderEditor(void *provider, const ObservedNode &folder) {
+    std::vector<ObservedNode> nodes;
+    readTree(provider, -1, nodes);
+    const auto *page = desktopPage(nodes, false);
+    const auto &bounds = folder.bounds;
+    for (const auto &node : nodes) {
+        if (node.resource == "com.miui.home:id/hotseat" && nodeDescendsFrom(nodes, folder, node.id)) {
+            sendAnnouncement(folder.id, "请将底栏文件夹移到桌面后再编辑");
+            return false;
+        }
+        if (node.resource == "com.miui.home:id/finish_container") {
+            sendAnnouncement(folder.id, "请先退出桌面整理模式再编辑文件夹");
+            return false;
+        }
+    }
+    if (!page || !nodeDescendsFrom(nodes, folder, page->id)
+            || g_lifted.load() || !moveActionsReady() || g_motion_new_with_display == nullptr
+            || g_input_event == nullptr || g_input_drop == nullptr || g_inject_input == nullptr
+            || bounds.width() <= 0 || bounds.height() <= 0
+            || bounds.centerX() < page->bounds.left || bounds.centerX() >= page->bounds.right
+            || bounds.centerY() < page->bounds.top || bounds.centerY() >= page->bounds.bottom
+            || g_model_move_running.exchange(true)) {
+        sendAnnouncement(folder.id, "文件夹编辑不可用，请重新定位文件夹");
+        return false;
+    }
+    if (!beginFolderRefresh()) { g_model_move_running.store(false); return false; }
+    std::thread([folder] {
+        if (pressDuringFolderRefresh(folder.bounds.centerX(), folder.bounds.centerY(), 800)) {
+            // Wait for the shortcut menu to finish opening before activating Edit.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            {
+                std::lock_guard lock(g_folder_refresh_mutex);
+                g_folder_refresh_previous_source = folder;
+                g_folder_refresh_stage = 6;
+            }
+            if (folderRefreshPending()) sendEvent({folder.host, folder.window, -1}, kTypeWindowStateChanged);
+            for (int attempt = 0; attempt < 10 && folderRefreshPending(); ++attempt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        if (folderRefreshPending()) {
+            sendAnnouncement(folder.id, "未能打开文件夹编辑，请重新定位文件夹");
+        }
+        g_folder_refresh_active.store(false);
+        g_model_move_running.store(false);
+    }).detach();
+    return true;
 }
 
 bool scrollRefreshingFolder() {
@@ -5784,7 +5927,7 @@ bool onLauncherKey(void *scene, void *event) {
 }
 
 bool onLauncherKeyWithDelegate(void *scene, void *delegate, void *event) {
-    // Forward x1 unchanged. Home 1029 already dereferences the delegate in its caller.
+    // Forward x1 unchanged. Home 1029+ already dereferences the delegate in its caller.
     return handleLauncherKey(event, [=] {
         return g_original_launcher_key_with_delegate != nullptr
                 && g_original_launcher_key_with_delegate(scene, delegate, event);
@@ -5875,9 +6018,10 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
     constexpr uint32_t key8031029Prologue[] = {0xd10443ffU, 0xa90d7bfdU, 0xa90e5ffcU,
             0xa90f57f6U, 0xa9104ff4U, 0x910343fdU, 0xf9404408U, 0xaa0203f3U};
     const bool home1029 = profile == LauncherAbiProfile::kCurrent8031029;
+    const bool home1383 = profile == LauncherAbiProfile::kCurrent8031383;
     const bool withDelegate = isLauncher803(profile);
     const uint32_t *focusCheck = withDelegate ? focus803311Prologue : focusPrologue;
-    const uint32_t *keyCheck = home1029 ? key8031029Prologue
+    const uint32_t *keyCheck = (home1029 || home1383) ? key8031029Prologue
             : withDelegate ? key803311Prologue : inputPrologue;
     const uint32_t *backCheck = withDelegate ? back803311Prologue : inputPrologue;
     auto install = [&](uintptr_t offset, const uint32_t *prologue, size_t size,
@@ -5892,19 +6036,19 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
                 "Launcher %s hook result=%d", name, result);
         return result == 0 ? backup : nullptr;
     };
-    const uintptr_t focusOffset = home1029 ? 0x7e5e14 : withDelegate ? 0x7a859c
+    const uintptr_t focusOffset = home1383 ? 0x7fc9e0 : home1029 ? 0x7e5e14 : withDelegate ? 0x7a859c
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x79c608
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x79c418
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x778420
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x776420 : current ? 0x772360 : 0x757b34;
-    const uintptr_t keyOffset = home1029 ? 0xa15f68 : withDelegate ? 0x9df838
+    const uintptr_t keyOffset = home1383 ? 0xa386e4 : home1029 ? 0xa15f68 : withDelegate ? 0x9df838
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x9b238c
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x9b19a0
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x980dc0
             : profile == LauncherAbiProfile::kCurrent8584
             ? 0x98058c : current ? 0x97a484 : 0x9736ec;
-    const uintptr_t backOffset = home1029 ? 0x78ad28 : withDelegate ? 0x7636a4
+    const uintptr_t backOffset = home1383 ? 0x7a2d34 : home1029 ? 0x78ad28 : withDelegate ? 0x7636a4
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x74cac4
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x74bb8c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x729ed4
@@ -5927,7 +6071,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
     g_original_launcher_back = reinterpret_cast<LauncherBackFn>(install(
             backOffset, backCheck, sizeof(inputPrologue),
             reinterpret_cast<void *>(&onLauncherBack), "back gesture"));
-    const uintptr_t redirectOffset = home1029 ? 0x7111dc : withDelegate ? 0x6edadc
+    const uintptr_t redirectOffset = home1383 ? 0x726a80 : home1029 ? 0x7111dc : withDelegate ? 0x6edadc
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x6d5738
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x6d5548
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x6b5c10
@@ -5936,7 +6080,7 @@ void installLauncherLifecycleHooks(LauncherAbiProfile profile) {
     g_original_launcher_redirect = reinterpret_cast<LauncherRedirectFn>(install(
             redirectOffset, redirectPrologue, sizeof(redirectPrologue),
             reinterpret_cast<void *>(&onLauncherRedirect), "back redirect"));
-    const uintptr_t backMotionOffset = home1029 ? 0x7697c8 : withDelegate ? 0x742540
+    const uintptr_t backMotionOffset = home1383 ? 0x7813f0 : home1029 ? 0x7697c8 : withDelegate ? 0x742540
             : profile == LauncherAbiProfile::kCurrent9259 ? 0x728e4c
             : profile == LauncherAbiProfile::kCurrent9239 ? 0x728c5c
             : profile == LauncherAbiProfile::kCurrent8593 ? 0x707bc4
@@ -7114,7 +7258,7 @@ bool performNativePlacement(void *provider, int32_t nodeId, int32_t actionId) {
             clearLiftSession();
             // Readers need invalidation before they query the nodes we wait for.
             sendEvent(eventSource, kTypeWindowContentChanged);
-            const bool visible = !pendingVisibilityRequired || waitForPendingPlacementVisibility();
+            const bool visible = !pendingVisibilityRequired || waitForPendingPlacementVisibility(eventSource);
             const bool persisted = placementsMatch(expected, "after_reload") && sourceFoldersCleaned;
             const bool focused = g_launcher_window_focused.load(std::memory_order_acquire) != 0;
             if (focused) {
@@ -7154,6 +7298,7 @@ void onSystemSound(int32_t effect, uint64_t user) {
 
 void playSystemClickIfNeeded(uint64_t before) {
     if (g_original_system_sound == nullptr || g_system_click_count != before
+            || !needsClickSoundFallback(g_launcher_profile.load(std::memory_order_acquire))
             || !g_launcher_system_compatible.load(std::memory_order_acquire)) return;
     // Same FX_KEY_CLICK / current-user Option as Home's Flutter SystemSound.click.
     // AudioService checks sound_effects_enabled before playing the system effect.
@@ -7161,13 +7306,7 @@ void playSystemClickIfNeeded(uint64_t before) {
 }
 
 void installSystemSoundHook(LauncherAbiProfile profile) {
-    if ((profile != LauncherAbiProfile::kLegacy7748
-            && profile != LauncherAbiProfile::kCurrent8565
-            && profile != LauncherAbiProfile::kCurrent8584
-            && profile != LauncherAbiProfile::kCurrent8593
-            && profile != LauncherAbiProfile::kCurrent9239
-            && profile != LauncherAbiProfile::kCurrent9259
-            && !isLauncher803(profile))
+    if (!needsClickSoundFallback(profile)
             || g_api == nullptr || g_api->hook_func == nullptr
             || g_system_sound_hook_attempted.load()) return;
     ElfFingerprint fingerprint{};
@@ -7282,6 +7421,13 @@ bool performActionImpl(void *provider, int32_t nodeId, int32_t actionId, void *a
         }
         std::vector<ObservedNode> nodes;
         readTree(provider, -1, nodes);
+        // 1383 edit mode reports checked icons only through their descriptions.
+        if (g_launcher_profile.load() == LauncherAbiProfile::kCurrent8031383
+                && std::any_of(nodes.begin(), nodes.end(), [](const auto &node) {
+                    return node.resource == "com.miui.home:id/finish_container";
+                })) {
+            for (auto &node : nodes) readEditSelection(node);
+        }
         // The page indicator is part of the same accessibility tree as the
         // source icon. Refresh it at lift time so model writes use the page
         // the user is actually touching, even when the normal node hook did
@@ -7441,13 +7587,18 @@ bool performActionImpl(void *provider, int32_t nodeId, int32_t actionId, void *a
         return cancelLiftSession(provider, nodeId);
     }
     if (actionId == kEditFolderAction) {
-        if (!isFolderNode(provider, nodeId) || g_original_perform_action == nullptr) {
+        ObservedNode folder{};
+        if (g_original_perform_action == nullptr || !isDesktopIconNode(provider, nodeId, &folder)
+                || folder.resource != "com.miui.home:id/folder") {
             return false;
         }
-        const bool success = g_original_perform_action(provider, nodeId, 32, arguments);
+        const bool home1383 = g_launcher_profile.load() == LauncherAbiProfile::kCurrent8031383;
+        const bool success = home1383
+                ? openFolderEditor(provider, folder)
+                : g_original_perform_action(provider, nodeId, 32, arguments);
         if (success) {
             sendEvent(nodeId, kTypeViewClicked);
-        } else {
+        } else if (!home1383) {
             sendAnnouncement(nodeId, "文件夹编辑不可用，请重新定位文件夹");
         }
         return success;
@@ -7712,6 +7863,7 @@ void resolveLauncherApis(void *handle) {
             : profile == LauncherAbiProfile::kCurrent803311 ? 0xdb7310
             // 1029 no longer shares its motion entry with SafeLauncherUi.
             : profile == LauncherAbiProfile::kCurrent8031029 ? 0xa167c4
+            : profile == LauncherAbiProfile::kCurrent8031383 ? 0xa38f40
             : profile == LauncherAbiProfile::kLegacy7748 ? 0xd37904 : 0;
     if (motionOffset != 0 && g_launcher_fingerprint_ready.load()
             && !g_launcher_motion_hook_attempted.exchange(true)
@@ -8092,7 +8244,7 @@ void injectIconActions(void *node) {
     const std::string iconLabel = nodeString(node, 0x138);
     if (!lifted || !liftedSource) {
         injectDirectAction(node, kLiftAction,
-                nodeSelected(node) ? kMultiLiftLabel : kLiftLabel);
+                nodeSelected(node) || (icon && selectedByLabel(iconLabel)) ? kMultiLiftLabel : kLiftLabel);
     }
     if (folder && !lifted) {
         injectDirectAction(node, kEditFolderAction, kEditFolderLabel);

@@ -1,8 +1,10 @@
 # 系统点按音效接口证据
 
+从小米桌面 `8.01.03.1383` 起，桌面已提供点按音效。ActionGrid 不再安装音效 Hook，也不补播。图标和文件夹仍调用原点击动作，成功后继续发送 `TYPE_VIEW_CLICKED`。原生补播仅对 `needsClickSoundFallback` 中列出的旧桌面启用，未知版本默认关闭。详见 [1383 适配记录](LAUNCHER_8031383_ABI.md)。
+
 0.4.17 的正常图标和文件夹点击通过系统音效接口补齐点按提示音。`TYPE_VIEW_CLICKED` 仍保留无障碍反馈，但它本身不等于系统点按音效。模块不包含音频文件，不修改音量或用户的点按提示音设置。
 
-## 原生桌面
+## 需要补播的旧版原生桌面
 
 本地 7748、8565、8584 的 `PlatformHandler::play_sound` 在 click 分支均将 `w0=0`、`w1=1` 传给 `audio_manager_play_sound_effect`。对应入口分别为 `0xa5f28c`、`0xa65ab8`、`0xa6c0c8`；这些地址仅记录证据，运行时通过导出符号解析。`scripts/verify-launcher-contract.py` 校验完整五条指令及 PLT 对应的真实导入名称。
 

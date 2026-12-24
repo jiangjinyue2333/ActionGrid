@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify offline 7748/8565/8584/8593/9239/9259/803311/8031029 launcher contracts and optional 7748 semantics ABI.
+"""Verify offline 7748/8565/8584/8593/9239/9259/803311/8031029/8031383 launcher contracts and optional 7748 semantics ABI.
 
 Uses only Python's standard library and a caller-selected llvm-nm executable.
 This never loads the shared library, talks to a device, or infers a new runtime profile.
@@ -377,9 +377,23 @@ BASELINES = {
                 "motion_cancel_clone_offset": 0xe4, "launcher_motion": True,
                 "focus": 0x7e5e14, "key": 0xa15f68, "key_caller": 0x7cbdd8,
                 "key_caller_v2": 0x7cc79c, "key_delegate_arg": True, "key_to_dart": True,
-                "back": 0x78ad28, "back_call": 0x76b61c, "back_adapter_v2": 0x9ef1c0,
+                "back": 0x78ad28, "back_call": 0x76b61c, "back_adapter": 0x7ea068, "back_adapter_v2": 0x9ef1c0,
                 "redirect": 0x7111dc, "back_motion": 0x7697c8, "back_motion_size": 0x2200,
                 "invoke_gate_load": 0x5c4},
+    "8031383": {"export": 0xa786e4, "dispatcher": 0x8887e0, "move": 871, "batch": 898,
+                "reload": 0x83a554, "move_target": 0x91f3e4, "batch_target": 0x9414ec,
+                "insert": 867, "insert_target": 0x91981c, "delete": 858, "delete_target": 0x918e20,
+                "freeform": 1080, "freeform_target": 0x91d2bc, "split": 829, "split_target": 0x93d750,
+                "grid_x": 0x73f76c, "grid_y": 0x73f818,
+                "grid_x_load": 0xb9496120, "grid_y_load": 0xb9496520,
+                "motion": 0xa38f40, "motion_caller": 0x7e3374, "motion_caller_v2": 0x7e3740,
+                "motion_cancel_symbol": "<app_launcher::recents::gesture::gesture_input_monitor::GestureInputMonitor>::give_up_gesture_for_accessibility",
+                "motion_cancel_clone_offset": 0xe4, "launcher_motion": True,
+                "focus": 0x7fc9e0, "key": 0xa386e4, "key_caller": 0x7e29a8,
+                "key_caller_v2": 0x7e336c, "key_delegate_arg": True, "key_to_dart": True,
+                "back": 0x7a2d34, "back_call": 0x783490, "back_adapter": 0x800c34, "back_adapter_v2": 0xa1219c,
+                "redirect": 0x726a80, "back_motion": 0x7813f0, "back_motion_size": 0x23fc,
+                "invoke_gate_load": 0x5c0},
 }
 
 
@@ -632,7 +646,7 @@ def verify_back_window(elf, symbols, gesture, baseline):
     require(len(names) == 1, "No unique back window motion adapter")
     adapter, size = symbol(symbols, names[0])
     if v2:
-        require((adapter, size) == (0x7ea068, 0x24)
+        require((adapter, size) == (baseline["back_adapter"], 0x24)
                 and elf.words(adapter + 0xc, 1) == (0xaa0103f3,)
                 and branch_target(adapter + 0x10, elf.words(adapter + 0x10, 1)[0], True) == v2,
                 "Back motion adapter no longer delegates to v2")
@@ -922,7 +936,7 @@ def verify(sample, llvm_nm, profile, batch_op=None, move_op=None, flutter=None):
     require(elf.words(reload_address, 4) == PROLOGUE, "Reload prologue differs from baseline")
     vector = symbol(symbols, VECTOR_DECODE)
     item = symbol(symbols, ITEM_DECODE)
-    item_layout = verify_item_decoder(elf, symbols) if profile in ("9239", "9259", "803311", "8031029") else None
+    item_layout = verify_item_decoder(elf, symbols) if profile in ("9239", "9259", "803311", "8031029", "8031383") else None
     move_calls = direct_calls(elf, symbol(symbols, WIRE_PREFIX + "move_item_in_database_impl"))
     item_call_indices = [index for index, (_, target) in enumerate(move_calls) if target == item[0]]
     require(len(item_call_indices) == 1, "Single-item move must decode exactly one ItemInfo")

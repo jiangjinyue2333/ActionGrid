@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.jiangjinyue2333.actiongrid"
         minSdk = 34
         targetSdk = 37
-        versionCode = 39
-        versionName = "0.4.23"
+        versionCode = 40
+        versionName = "0.4.24"
         testInstrumentationRunner = providers.gradleProperty("testRunner").getOrElse(
             "io.github.jiangjinyue2333.actiongrid.diagnostics.DiagnosticsInstrumentation"
         )

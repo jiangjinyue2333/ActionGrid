@@ -287,13 +287,14 @@ $launcherProfile = switch ($launcherFingerprintKey) {
     'df4f541a964839e6cc68ba6ee00ca80e' { 'current9259' }
     'c78c1baf8f3f8553a7f731a99d8d7e53' { 'current803311' }
     '6a48d851705ba14197fb02e131f55179' { 'current8031029' }
+    '6b539d6293e1b0b67f38d775606a784a' { 'current8031383' }
     default { throw "桌面 ELF 指纹未验证：$launcherFingerprintKey (Build ID=$dartId)" }
 }
 $compatibleLaunchers = switch ($systemProfile) {
     'legacy' { @('legacy7653', 'legacy7722', 'legacy7748', 'current8584') }
     'current8565' { @('current8565', 'current8584', 'current8593', 'current9239') }
     'houji402' { @('current9259') }
-    'system408' { @('current803311', 'current8031029') }
+    'system408' { @('current803311', 'current8031029', 'current8031383') }
 }
 if ($launcherProfile -notin $compatibleLaunchers) {
     throw "系统与桌面 ABI profile 不匹配：system=$systemProfile launcher=$launcherProfile"
@@ -332,6 +333,7 @@ $workspaceReloadOffset = switch ($launcherProfile) {
     'current9259' { [UInt64] 0x7d50d4 }
     'current803311' { [UInt64] 0x7f7de4 }
     'current8031029' { [UInt64] 0x820438 }
+    'current8031383' { [UInt64] 0x83a554 }
     default { throw "没有 workspace reload profile：$launcherProfile" }
 }
 Verify-WorkspaceReloadPrologue $launcherPath $objdump $workspaceReloadOffset
@@ -426,6 +428,7 @@ foreach ($fingerprint in @(
     'c984eb488e22d70d', 'c8f9b74623951a78'
     'c78c1baf8f3f8553', 'a7f731a99d8d7e53'
     '6a48d851705ba141', '97fb02e131f55179'
+    '6b539d6293e1b0b6', '7f38d775606a784a'
 )) {
     if ($nativeSource -notmatch [regex]::Escape($fingerprint)) {
         throw "native_init.cpp 缺少已验证 ELF 指纹：$fingerprint"
@@ -441,7 +444,7 @@ foreach ($op in @(
         throw "缺少 HyperOS4 FRB 内部模型操作：$op"
     }
 }
-foreach ($offset in @('0x7a1660', '0x7a2008', '0x7a35a4', '0x7aa050', '0x7ae2a8', '0x7b02a0', '0x7d4c68', '0x7d50d4', '0x7f7de4', '0x820438')) {
+foreach ($offset in @('0x7a1660', '0x7a2008', '0x7a35a4', '0x7aa050', '0x7ae2a8', '0x7b02a0', '0x7d4c68', '0x7d50d4', '0x7f7de4', '0x820438', '0x83a554')) {
     if ($nativeSource -notmatch [regex]::Escape($offset)) {
         throw "native_init.cpp 缺少 workspace reload profile 偏移：$offset"
     }
